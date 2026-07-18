@@ -1,0 +1,15 @@
+# dependencies / build output
+node_modules
+.nuxt
+.output
+dist
+
+# downloaded RFB datasets (~7 GB)
+data
+
+# env / logs / local state
+.env
+.env.*
+*.log
+.DS_Store
+.claude

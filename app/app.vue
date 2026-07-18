@@ -1,0 +1,491 @@
+<script setup lang="ts">
+import { Columns3, Download, Loader2, RefreshCw, Search, Smartphone, Sparkles, X } from '@lucide/vue'
+
+useHead({ title: 'CNPJ Leads' })
+
+const UFS = ['AC', 'AL', 'AM', 'AP', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MG', 'MS', 'MT', 'PA', 'PB', 'PE', 'PI', 'PR', 'RJ', 'RN', 'RO', 'RR', 'RS', 'SC', 'SE', 'SP', 'TO']
+const PORTES = [
+  { value: 'all', label: 'Todos os portes' },
+  { value: '01', label: 'ME — Microempresa' },
+  { value: '03', label: 'EPP — Pequeno porte' },
+  { value: '05', label: 'Demais' },
+]
+
+interface Cnae { codigo: string, descricao: string }
+interface Lead {
+  cnpj: string, razao_social: string | null, nome_fantasia: string | null,
+  cnae_fiscal: string, cnae_descricao: string | null, uf: string, municipio: string | null,
+  telefone1: string | null, telefone2: string | null, celular: boolean,
+  email: string | null, porte: string | null, confianca: string | null,
+  data_inicio_atividade: string | null, nova: boolean
+}
+
+const filters = reactive({
+  q: '',
+  neg: '',
+  cnaes: [] as Cnae[],
+  uf: 'all',
+  city: '',
+  porte: 'all',
+  email: true,
+  noacc: true,
+  matriz: false,
+  cel: false,
+  de: '',
+  ate: '',
+  nova: false,
+})
+
+const meta = ref<{ ready: boolean, count: number, fechadas?: number } | null>(null)
+const loading = ref(false)
+const searched = ref(false)
+const error = ref('')
+const result = ref<{ total: number, capped: boolean, page: number, per: number, rows: Lead[] } | null>(null)
+const page = ref(1)
+const per = 25
+
+function queryParams(): Record<string, string> {
+  const p: Record<string, string> = {}
+  if (filters.q.trim()) p.q = filters.q
+  if (filters.neg.trim()) p.neg = filters.neg
+  if (filters.cnaes.length) p.cnae = filters.cnaes.map(c => c.codigo).join(',')
+  if (filters.uf !== 'all') p.uf = filters.uf
+  if (filters.city.trim()) p.city = filters.city
+  if (filters.porte !== 'all') p.porte = filters.porte
+  p.email = filters.email ? '1' : '0'
+  p.noacc = filters.noacc ? '1' : '0'
+  if (filters.matriz) p.matriz = '1'
+  if (filters.cel) p.cel = '1'
+  if (filters.de) p.de = filters.de
+  if (filters.ate) p.ate = filters.ate
+  if (filters.nova) p.nova = '1'
+  return p
+}
+
+async function search(toPage = 1) {
+  loading.value = true
+  error.value = ''
+  page.value = toPage
+  try {
+    result.value = await $fetch('/api/leads', { params: { ...queryParams(), page: toPage, per } })
+    searched.value = true
+  } catch (e: unknown) {
+    error.value = (e as { data?: { message?: string } })?.data?.message || String(e)
+  } finally {
+    loading.value = false
+  }
+}
+
+function exportCsv() {
+  const qs = new URLSearchParams(queryParams()).toString()
+  window.open(`/api/export?${qs}`, '_blank')
+}
+
+// ---- one-click base update ----
+interface UpdStatus {
+  running: boolean, phase: string | null, targetMonth: string | null,
+  startedAt: string | null, finishedAt: string | null, error: string | null, log: string[]
+}
+interface UpdInfo { current: string | null, newest?: string, updateAvailable?: boolean, checkError?: string, status: UpdStatus }
+const upd = ref<UpdInfo | null>(null)
+const updMsg = ref('')
+const updChecking = ref(false)
+let updTimer: ReturnType<typeof setInterval> | undefined
+const PHASE_LABEL: Record<string, string> = { download: 'baixando arquivos', load: 'carregando no banco', index: 'reconstruindo a tabela de leads' }
+
+async function refreshUpd(check = false) {
+  upd.value = await $fetch<UpdInfo>('/api/update', { params: check ? { check: '1' } : {} })
+}
+
+function pollUpdate() {
+  clearInterval(updTimer)
+  updTimer = setInterval(async () => {
+    await refreshUpd()
+    if (!upd.value?.status.running) {
+      clearInterval(updTimer)
+      if (!upd.value?.status.error) {
+        updMsg.value = 'Atualização concluída!'
+        meta.value = await $fetch('/api/meta')
+        search(1)
+      }
+    }
+  }, 5000)
+}
+
+async function startUpdate() {
+  updChecking.value = true
+  updMsg.value = ''
+  try {
+    await refreshUpd(true)
+    if (upd.value?.checkError) {
+      updMsg.value = `Não consegui consultar o espelho: ${upd.value.checkError}`
+      return
+    }
+    if (!upd.value?.updateAvailable) {
+      updMsg.value = `A base já está na versão mais recente (${upd.value?.current}).`
+      return
+    }
+    if (!confirm(`Nova versão disponível: ${upd.value.newest} (atual: ${upd.value.current}).\n\nBaixar ≈ 6 GB e recarregar tudo? Pode levar horas; a busca continua funcionando enquanto isso.`)) return
+    const r = await $fetch<{ started: boolean }>('/api/update', { method: 'POST' })
+    if (r.started) {
+      await refreshUpd()
+      pollUpdate()
+    }
+  } catch (e: unknown) {
+    updMsg.value = String((e as { data?: { message?: string } })?.data?.message || e)
+  } finally {
+    updChecking.value = false
+  }
+}
+
+// ---- CNAE autocomplete ----
+const cnaeSearch = ref('')
+const cnaeSuggestions = ref<Cnae[]>([])
+const cnaeOpen = ref(false)
+let cnaeTimer: ReturnType<typeof setTimeout> | undefined
+watch(cnaeSearch, (v) => {
+  clearTimeout(cnaeTimer)
+  if (!v.trim()) { cnaeSuggestions.value = []; cnaeOpen.value = false; return }
+  cnaeTimer = setTimeout(async () => {
+    cnaeSuggestions.value = await $fetch<Cnae[]>('/api/cnaes', { params: { q: v } })
+    cnaeOpen.value = cnaeSuggestions.value.length > 0
+  }, 250)
+})
+function addCnae(c: Cnae) {
+  if (!filters.cnaes.some(x => x.codigo === c.codigo)) filters.cnaes.push(c)
+  cnaeSearch.value = ''
+  cnaeOpen.value = false
+}
+function removeCnae(codigo: string) {
+  filters.cnaes = filters.cnaes.filter(c => c.codigo !== codigo)
+}
+function closeCnaeSoon() {
+  setTimeout(() => { cnaeOpen.value = false }, 150)
+}
+
+// ---- example preset: segurança e saúde do trabalho ----
+function presetSST() {
+  filters.q = 'SEGURANCA DO TRABALHO, SEG DO TRABALHO, SEGURANCA E MEDICINA, MEDICINA DO TRABALHO, MEDICINA OCUPACIONAL, SAUDE OCUPACIONAL, SEGURANCA OCUPACIONAL, HIGIENE OCUPACIONAL, ENGENHARIA DE SEGURANCA, SESMT, PCMSO, PPRA, INSALUBRIDADE, PERICULOSIDADE'
+  filters.neg = 'TERAPIA OCUPACIONAL, TERAPEUTA OCUPACIONAL'
+  filters.cnaes = [
+    { codigo: '7120100', descricao: 'Testes e análises técnicas' },
+    { codigo: '7112000', descricao: 'Serviços de engenharia' },
+    { codigo: '8630503', descricao: 'Atividade médica ambulatorial (consultas)' },
+    { codigo: '8640202', descricao: 'Laboratórios clínicos' },
+  ]
+  filters.uf = 'SP'
+  filters.email = true
+  filters.noacc = true
+  search(1)
+}
+
+const totalPages = computed(() => result.value ? Math.max(1, Math.ceil(Math.min(result.value.total, 100000) / per)) : 1)
+
+// ---- column visibility (persisted in localStorage) ----
+const ALL_COLUMNS = [
+  { key: 'cnpj', label: 'CNPJ' },
+  { key: 'cidade', label: 'Cidade / UF' },
+  { key: 'abertura', label: 'Abertura' },
+  { key: 'cnae', label: 'CNAE' },
+  { key: 'telefone', label: 'Telefone' },
+  { key: 'email', label: 'E-mail' },
+  { key: 'confianca', label: 'Confiança' },
+] as const
+const hiddenCols = ref<string[]>([])
+const colsOpen = ref(false)
+const showCol = (k: string) => !hiddenCols.value.includes(k)
+function toggleCol(k: string) {
+  hiddenCols.value = showCol(k) ? [...hiddenCols.value, k] : hiddenCols.value.filter(c => c !== k)
+  localStorage.setItem('cnpj-leads-hidden-cols', JSON.stringify(hiddenCols.value))
+}
+
+function fmtCnpj(c: string) {
+  return c?.length === 14 ? `${c.slice(0, 2)}.${c.slice(2, 5)}.${c.slice(5, 8)}/${c.slice(8, 12)}-${c.slice(12)}` : c
+}
+function fmtInt(n: number) {
+  return n.toLocaleString('pt-BR')
+}
+function fmtData(d: string | null) {
+  return d && d.length === 8 ? `${d.slice(6)}/${d.slice(4, 6)}/${d.slice(0, 4)}` : '—'
+}
+const confVariant = (c: string | null) =>
+  c === 'ALTA' ? 'default' : c === 'MEDIA' ? 'secondary' : 'outline'
+
+onMounted(async () => {
+  try { hiddenCols.value = JSON.parse(localStorage.getItem('cnpj-leads-hidden-cols') || '[]') } catch { /* ignore */ }
+  refreshUpd().then(() => { if (upd.value?.status.running) pollUpdate() })
+  meta.value = await $fetch('/api/meta')
+  if (meta.value?.ready) {
+    search(1)
+  } else {
+    // db still loading — recheck every 10s until it's up
+    const timer = setInterval(async () => {
+      meta.value = await $fetch('/api/meta')
+      if (meta.value?.ready) { clearInterval(timer); search(1) }
+    }, 10000)
+  }
+})
+</script>
+
+<template>
+  <div class="min-h-screen bg-background">
+    <header class="border-b">
+      <div class="flex w-full items-center justify-between px-8 py-4">
+        <div>
+          <h1 class="text-xl font-semibold tracking-tight">CNPJ Leads</h1>
+          <p class="text-sm text-muted-foreground">Dados abertos da Receita Federal — empresas ativas com contato</p>
+        </div>
+        <div class="flex items-center gap-4">
+          <div v-if="meta?.ready" class="text-right text-sm text-muted-foreground">
+            <div><span class="font-medium text-foreground">{{ fmtInt(meta.count) }}</span> empresas ativas na base</div>
+            <div class="text-xs">
+              <span v-if="upd?.current">dados de {{ upd.current }}</span>
+              <template v-if="meta.fechadas">
+                · <a href="/api/export-fechadas" class="underline-offset-2 hover:underline">{{ fmtInt(meta.fechadas) }} fechadas (CSV)</a>
+              </template>
+            </div>
+          </div>
+          <Button variant="outline" size="sm" :disabled="upd?.status?.running || updChecking" @click="startUpdate">
+            <Loader2 v-if="upd?.status?.running || updChecking" class="mr-1.5 size-4 animate-spin" />
+            <RefreshCw v-else class="mr-1.5 size-4" />
+            {{ upd?.status?.running ? 'Atualizando…' : 'Atualizar base' }}
+          </Button>
+        </div>
+      </div>
+    </header>
+
+    <main class="w-full space-y-6 px-8 py-6">
+      <!-- Update progress / result banner -->
+      <Card v-if="upd?.status?.running || upd?.status?.error || updMsg" :class="upd?.status?.error ? 'border-destructive/50' : 'border-blue-300 bg-blue-50/50 dark:border-blue-800 dark:bg-blue-950/30'">
+        <CardHeader class="py-4">
+          <CardTitle class="flex items-center gap-2 text-base">
+            <Loader2 v-if="upd?.status?.running" class="size-4 animate-spin" />
+            <template v-if="upd?.status?.running">
+              Atualizando a base para {{ upd.status.targetMonth }} — {{ PHASE_LABEL[upd.status.phase || ''] || 'preparando' }}
+            </template>
+            <template v-else-if="upd?.status?.error">Falha na atualização</template>
+            <template v-else>{{ updMsg }}</template>
+          </CardTitle>
+          <CardDescription v-if="upd?.status?.running" class="text-xs">
+            O download completo (~6 GB) pode levar horas; você pode continuar buscando normalmente.
+            <span v-if="upd.status.log.length" class="mt-1 block font-mono">{{ upd.status.log[upd.status.log.length - 1] }}</span>
+          </CardDescription>
+          <CardDescription v-else-if="upd?.status?.error" class="text-xs text-destructive">
+            {{ upd.status.error }} — clique em "Atualizar base" para retomar (o download continua de onde parou).
+          </CardDescription>
+        </CardHeader>
+      </Card>
+
+      <!-- DB not ready banner -->
+      <Card v-if="meta && !meta.ready" class="border-amber-300 bg-amber-50 dark:border-amber-800 dark:bg-amber-950">
+        <CardHeader>
+          <CardTitle class="text-base">Base de dados vazia</CardTitle>
+          <CardDescription class="text-sm">
+            Rode o pipeline para baixar e carregar os dados da Receita Federal:
+            <code class="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">npm run pipeline</code>
+            (download ≈ 6&nbsp;GB + carga; leva algumas horas na primeira vez).
+          </CardDescription>
+        </CardHeader>
+      </Card>
+
+      <!-- Filters -->
+      <Card>
+        <CardHeader class="flex-row items-center justify-between space-y-0">
+          <div>
+            <CardTitle class="text-base">Filtros</CardTitle>
+            <CardDescription>Combine palavras-chave no nome, códigos CNAE e região</CardDescription>
+          </div>
+          <Button variant="ghost" size="sm" class="text-muted-foreground" @click="presetSST">
+            <Sparkles class="mr-1.5 size-4" /> Exemplo: Segurança do Trabalho
+          </Button>
+        </CardHeader>
+        <CardContent class="space-y-4">
+          <div class="grid gap-4 md:grid-cols-2">
+            <div class="space-y-1.5">
+              <Label for="q">Palavras-chave no nome <span class="text-muted-foreground">(separadas por vírgula, qualquer uma)</span></Label>
+              <Input id="q" v-model="filters.q" placeholder="ex.: SEGURANCA DO TRABALHO, MEDICINA OCUPACIONAL" @keydown.enter="search(1)" />
+            </div>
+            <div class="space-y-1.5">
+              <Label for="neg">Excluir nomes contendo</Label>
+              <Input id="neg" v-model="filters.neg" placeholder="ex.: TERAPIA OCUPACIONAL" @keydown.enter="search(1)" />
+            </div>
+          </div>
+
+          <div class="space-y-1.5">
+            <Label for="cnae">CNAE <span class="text-muted-foreground">(atividade — busque por código ou descrição)</span></Label>
+            <div class="relative">
+              <Input id="cnae" v-model="cnaeSearch" placeholder="ex.: 7120100 ou 'engenharia'" autocomplete="off" @focus="cnaeOpen = cnaeSuggestions.length > 0" @blur="closeCnaeSoon" />
+              <div v-if="cnaeOpen" class="absolute z-20 mt-1 max-h-64 w-full overflow-auto rounded-md border bg-popover text-popover-foreground shadow-md">
+                <button
+                  v-for="c in cnaeSuggestions" :key="c.codigo" type="button"
+                  class="flex w-full items-baseline gap-2 px-3 py-2 text-left text-sm hover:bg-accent"
+                  @mousedown.prevent="addCnae(c)"
+                >
+                  <span class="font-mono text-xs text-muted-foreground">{{ c.codigo }}</span>
+                  <span>{{ c.descricao }}</span>
+                </button>
+              </div>
+            </div>
+            <div v-if="filters.cnaes.length" class="flex flex-wrap gap-1.5 pt-1">
+              <Badge v-for="c in filters.cnaes" :key="c.codigo" variant="secondary" class="gap-1 pr-1 font-normal">
+                <span class="font-mono">{{ c.codigo }}</span>
+                <span class="max-w-52 truncate">{{ c.descricao }}</span>
+                <button type="button" class="rounded-sm p-0.5 hover:bg-muted-foreground/20" @click="removeCnae(c.codigo)">
+                  <X class="size-3" />
+                </button>
+              </Badge>
+            </div>
+          </div>
+
+          <div class="grid gap-4 md:grid-cols-3">
+            <div class="space-y-1.5">
+              <Label>UF</Label>
+              <Select v-model="filters.uf">
+                <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Todas</SelectItem>
+                  <SelectItem v-for="u in UFS" :key="u" :value="u">{{ u }}</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div class="space-y-1.5">
+              <Label for="city">Cidade</Label>
+              <Input id="city" v-model="filters.city" placeholder="ex.: Campinas" @keydown.enter="search(1)" />
+            </div>
+            <div class="space-y-1.5">
+              <Label>Porte</Label>
+              <Select v-model="filters.porte">
+                <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem v-for="p in PORTES" :key="p.value" :value="p.value">{{ p.label }}</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+
+          <div class="grid gap-4 md:grid-cols-3">
+            <div class="space-y-1.5">
+              <Label for="de">Abertas a partir de</Label>
+              <Input id="de" v-model="filters.de" type="date" />
+            </div>
+            <div class="space-y-1.5">
+              <Label for="ate">Abertas até</Label>
+              <Input id="ate" v-model="filters.ate" type="date" />
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
+            <label class="flex cursor-pointer items-center gap-2"><Checkbox v-model="filters.email" /> Somente com e-mail</label>
+            <label class="flex cursor-pointer items-center gap-2"><Checkbox v-model="filters.noacc" /> Excluir e-mails de contabilidade</label>
+            <label class="flex cursor-pointer items-center gap-2"><Checkbox v-model="filters.matriz" /> Somente matriz</label>
+            <label class="flex cursor-pointer items-center gap-2"><Checkbox v-model="filters.cel" /> Somente celular (WhatsApp)</label>
+            <label class="flex cursor-pointer items-center gap-2" title="Empresas que não existiam na versão anterior da base (disponível após a primeira atualização)">
+              <Checkbox v-model="filters.nova" /> Somente novas na última atualização
+            </label>
+          </div>
+
+          <div class="flex items-center gap-2 border-t pt-4">
+            <Button :disabled="loading || !meta?.ready" @click="search(1)">
+              <Loader2 v-if="loading" class="mr-1.5 size-4 animate-spin" />
+              <Search v-else class="mr-1.5 size-4" />
+              Buscar
+            </Button>
+            <Button variant="outline" :disabled="!result?.rows?.length" @click="exportCsv">
+              <Download class="mr-1.5 size-4" /> Exportar CSV
+            </Button>
+            <p v-if="error" class="text-sm text-destructive">{{ error }}</p>
+          </div>
+        </CardContent>
+      </Card>
+
+      <!-- Results -->
+      <Card v-if="searched && result">
+        <CardHeader class="flex-row items-center justify-between space-y-0 pb-3">
+          <CardTitle class="text-base font-medium">
+            {{ result.capped ? '100.000+' : fmtInt(result.total) }} empresas encontradas
+          </CardTitle>
+          <div class="flex items-center gap-3">
+            <p class="text-sm text-muted-foreground">página {{ page }} de {{ fmtInt(totalPages) }}</p>
+            <div class="relative">
+              <Button variant="outline" size="sm" @click="colsOpen = !colsOpen">
+                <Columns3 class="mr-1.5 size-4" /> Colunas
+              </Button>
+              <div v-if="colsOpen" class="fixed inset-0 z-10" @click="colsOpen = false" />
+              <div v-if="colsOpen" class="absolute right-0 z-20 mt-1 w-52 rounded-md border bg-popover p-2 text-popover-foreground shadow-md">
+                <label
+                  v-for="c in ALL_COLUMNS" :key="c.key"
+                  class="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-accent"
+                >
+                  <Checkbox :model-value="showCol(c.key)" @update:model-value="toggleCol(c.key)" />
+                  {{ c.label }}
+                </label>
+              </div>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent class="px-0">
+          <div class="overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead class="w-[26%] pl-6">Empresa</TableHead>
+                  <TableHead v-if="showCol('cnpj')" class="whitespace-nowrap">CNPJ</TableHead>
+                  <TableHead v-if="showCol('cidade')" class="whitespace-nowrap">Cidade / UF</TableHead>
+                  <TableHead v-if="showCol('abertura')" class="whitespace-nowrap">Abertura</TableHead>
+                  <TableHead v-if="showCol('cnae')" class="w-[20%]">CNAE</TableHead>
+                  <TableHead v-if="showCol('telefone')" class="whitespace-nowrap">Telefone</TableHead>
+                  <TableHead v-if="showCol('email')" class="w-[18%]">E-mail</TableHead>
+                  <TableHead v-if="showCol('confianca')" class="pr-6 text-right">Confiança</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                <TableRow v-for="r in result.rows" :key="r.cnpj">
+                  <TableCell class="py-3 pl-6 align-top">
+                    <p class="font-medium leading-snug">
+                      {{ r.razao_social || '—' }}
+                      <Badge v-if="r.nova" class="ml-1.5 bg-emerald-600 text-white hover:bg-emerald-600">nova</Badge>
+                    </p>
+                    <p v-if="r.nome_fantasia" class="mt-0.5 text-xs leading-snug text-muted-foreground">{{ r.nome_fantasia }}</p>
+                  </TableCell>
+                  <TableCell v-if="showCol('cnpj')" class="whitespace-nowrap py-3 align-top font-mono text-xs">{{ fmtCnpj(r.cnpj) }}</TableCell>
+                  <TableCell v-if="showCol('cidade')" class="whitespace-nowrap py-3 align-top">{{ r.municipio }} <span class="text-muted-foreground">/ {{ r.uf }}</span></TableCell>
+                  <TableCell v-if="showCol('abertura')" class="whitespace-nowrap py-3 align-top text-xs">{{ fmtData(r.data_inicio_atividade) }}</TableCell>
+                  <TableCell v-if="showCol('cnae')" class="py-3 align-top">
+                    <p class="text-xs leading-snug" :title="r.cnae_fiscal">{{ r.cnae_descricao }}</p>
+                  </TableCell>
+                  <TableCell v-if="showCol('telefone')" class="whitespace-nowrap py-3 align-top text-xs">
+                    <span class="inline-flex items-center gap-1">
+                      {{ r.telefone1 || '—' }}
+                      <Smartphone v-if="r.celular" class="size-3 text-muted-foreground" />
+                    </span>
+                  </TableCell>
+                  <TableCell v-if="showCol('email')" class="py-3 align-top">
+                    <a v-if="r.email" :href="`mailto:${r.email}`" class="break-all text-xs underline-offset-2 hover:underline">{{ r.email }}</a>
+                    <span v-else class="text-muted-foreground">—</span>
+                  </TableCell>
+                  <TableCell v-if="showCol('confianca')" class="py-3 pr-6 text-right align-top">
+                    <Badge v-if="r.confianca" :variant="confVariant(r.confianca)">{{ r.confianca }}</Badge>
+                    <span v-else class="text-xs text-muted-foreground">—</span>
+                  </TableCell>
+                </TableRow>
+                <TableRow v-if="!result.rows.length">
+                  <TableCell :colspan="1 + ALL_COLUMNS.filter(c => showCol(c.key)).length" class="py-10 text-center text-muted-foreground">
+                    Nenhuma empresa encontrada com esses filtros.
+                  </TableCell>
+                </TableRow>
+              </TableBody>
+            </Table>
+          </div>
+          <div v-if="totalPages > 1" class="flex items-center justify-end gap-2 border-t px-6 pt-4">
+            <Button variant="outline" size="sm" :disabled="page <= 1 || loading" @click="search(page - 1)">Anterior</Button>
+            <Button variant="outline" size="sm" :disabled="page >= totalPages || loading" @click="search(page + 1)">Próxima</Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      <footer class="pb-8 text-center text-xs text-muted-foreground">
+        Fonte: Dados Abertos CNPJ — Receita Federal. Uso sujeito à LGPD: mantenha o contato B2B relevante e ofereça opt-out.
+      </footer>
+    </main>
+  </div>
+</template>
