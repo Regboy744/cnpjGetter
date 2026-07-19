@@ -174,7 +174,7 @@ function closeCnaeSoon() {
 const ai = reactive({
   open: false,
   q: '',
-  cnaes: [] as (Cnae & { score: number })[],
+  cnaes: [] as (Cnae & { score: number, termo?: string })[],
   keywords: [] as string[],
   loadingCnaes: false,
   loadingKw: false,
@@ -195,13 +195,17 @@ function suggestAI() {
   ai.keywords = []
   ai.loadingCnaes = true
   ai.loadingKw = true
-  $fetch<{ cnaes: (Cnae & { score: number })[] }>('/api/suggest', { params: { q } })
+  $fetch<{ cnaes: (Cnae & { score: number, termo?: string })[] }>('/api/suggest', { params: { q } })
     .then((r) => { ai.cnaes = r.cnaes })
     .catch((e: unknown) => { ai.error = (e as { data?: { message?: string } })?.data?.message || String(e) })
     .finally(() => { ai.loadingCnaes = false })
   // keywords come from the chat model — slower, best-effort
   $fetch<{ keywords: string[] }>('/api/suggest', { params: { q, kw: '1' } })
-    .then((r) => { ai.keywords = r.keywords.filter(k => !filters.q.toUpperCase().includes(k)) })
+    .then((r) => {
+      // compare accent-free: the field may say "prevenção" while the chip says PREVENCAO
+      const qNorm = filters.q.normalize('NFKD').replace(/\p{M}/gu, '').toUpperCase()
+      ai.keywords = r.keywords.filter(k => !qNorm.includes(k))
+    })
     .catch(() => { /* embeddings alone are still useful */ })
     .finally(() => { ai.loadingKw = false })
 }
@@ -371,11 +375,12 @@ onMounted(async () => {
             <p v-if="ai.error" class="text-destructive">{{ ai.error }}</p>
             <div v-if="ai.loadingCnaes || aiCnaesToShow.length">
               <p class="mb-1.5 text-xs text-muted-foreground">Atividades (CNAE) com significado parecido — clique para adicionar ao filtro:</p>
-              <p v-if="ai.loadingCnaes" class="flex items-center gap-2 text-muted-foreground"><Loader2 class="size-4 animate-spin" /> comparando com as 1.359 atividades…</p>
+              <p v-if="ai.loadingCnaes" class="flex items-center gap-2 text-muted-foreground"><Loader2 class="size-4 animate-spin" /> comparando com as 1.359 atividades e avaliando as candidatas (~10s)…</p>
               <div v-else class="flex flex-wrap gap-1.5">
                 <button
                   v-for="c in aiCnaesToShow" :key="c.codigo" type="button"
                   class="inline-flex items-baseline gap-1.5 rounded-md border bg-background px-2 py-1 text-xs hover:bg-accent"
+                  :title="c.termo ? `parecido com: ${c.termo}` : undefined"
                   @click="addCnae(c)"
                 >
                   <span class="font-mono text-muted-foreground">{{ c.codigo }}</span>

@@ -28,11 +28,11 @@ async function loadVecs(pool: Pool): Promise<CnaeVec[]> {
   return g.__cnaeVecs
 }
 
-async function embed(text: string): Promise<number[]> {
+async function embedMany(texts: string[]): Promise<number[][]> {
   const res = await fetch(`${OLLAMA}/api/embed`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: EMBED_MODEL, input: text, keep_alive: '30m' }),
+    body: JSON.stringify({ model: EMBED_MODEL, input: texts, keep_alive: '30m' }),
   }).catch(() => null)
   if (!res || !res.ok) {
     throw createError({
@@ -41,26 +41,92 @@ async function embed(text: string): Promise<number[]> {
     })
   }
   const { embeddings } = await res.json() as { embeddings: number[][] }
-  return embeddings[0]
+  return embeddings
 }
 
+// The query field is a comma-separated list of terms: each term is embedded on
+// its own and a CNAE scores by its best-matching term. Embedding the whole
+// list as one text averages the meanings away into "generic services".
 export async function suggestCnaes(pool: Pool, q: string, topK = 12) {
-  const [vecs, qv] = await Promise.all([loadVecs(pool), embed(q)])
+  const terms = q.split(',').map(s => s.trim()).filter(Boolean).slice(0, 40)
+  if (!terms.length) terms.push(q)
+  const [vecs, qvs] = await Promise.all([loadVecs(pool), embedMany(terms)])
   if (!vecs.length) {
     throw createError({
       statusCode: 503,
       message: 'Embeddings dos CNAEs ainda não foram gerados. Rode: npm run db:embed',
     })
   }
-  const qnorm = Math.sqrt(qv.reduce((s, x) => s + x * x, 0))
-  return vecs
+  const queries = qvs.map((qv, i) => ({
+    term: terms[i],
+    vec: qv,
+    norm: Math.sqrt(qv.reduce((s, x) => s + x * x, 0)),
+  }))
+  const ranked = vecs
     .map((c) => {
-      let dot = 0
-      for (let i = 0; i < qv.length; i++) dot += qv[i] * c.vec[i]
-      return { codigo: c.codigo, descricao: c.descricao, score: dot / (qnorm * c.norm) }
+      let best = -1
+      let bestTerm = ''
+      for (const { term, vec, norm } of queries) {
+        let dot = 0
+        for (let i = 0; i < vec.length; i++) dot += vec[i] * c.vec[i]
+        const score = dot / (norm * c.norm)
+        if (score > best) { best = score; bestTerm = term }
+      }
+      return { codigo: c.codigo, descricao: c.descricao, score: best, termo: bestTerm }
     })
     .sort((a, b) => b.score - a.score)
-    .slice(0, topK)
+
+  // Embeddings on short phrases lean lexical ("consultoria em X" matches every
+  // "Consultoria em Y" CNAE), so the chat model grades each top candidate
+  // 0/1/2 and only plausible activities (nota >= 1) survive. Grading every
+  // item beats free selection: qwen3.5 judges far better when forced to
+  // pronounce on each candidate than when picking from a list.
+  const candidates = ranked.slice(0, 24)
+  const notas = await rerankCnaes(q, candidates).catch(() => null)
+  if (!notas) return candidates.slice(0, topK)
+  return candidates
+    .filter(c => (notas.get(c.codigo) ?? 0) >= 1)
+    .sort((a, b) => (notas.get(b.codigo)! - notas.get(a.codigo)!) || (b.score - a.score))
+    .slice(0, topK + 6)
+}
+
+type Candidate = { codigo: string, descricao: string, score: number, termo: string }
+
+async function rerankCnaes(q: string, candidates: Candidate[]): Promise<Map<string, number> | null> {
+  const res = await fetch(`${OLLAMA}/api/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: CHAT_MODEL,
+      stream: false,
+      keep_alive: '30m',
+      think: false,
+      format: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: { codigo: { type: 'string' }, nota: { type: 'integer' } },
+          required: ['codigo', 'nota'],
+        },
+      },
+      options: { temperature: 0, num_predict: 1500 },
+      messages: [{
+        role: 'user',
+        content: `O usuário procura empresas brasileiras do nicho: "${q.slice(0, 400)}".
+Avalie cada atividade CNAE candidata abaixo. Nota 2 = empresa desse nicho claramente exerce essa atividade; 1 = possível, mas ambígua; 0 = outro setor (só tem palavras parecidas).
+${candidates.map(c => `${c.codigo}: ${c.descricao}`).join('\n')}
+Responda um array JSON com um objeto por candidata: {"codigo": "...", "nota": 0|1|2}.`,
+      }],
+    }),
+  }).catch(() => null)
+  if (!res || !res.ok) return null
+  const data = await res.json() as { message: { content: string } }
+  try {
+    const arr = JSON.parse(data.message.content) as { codigo: string, nota: number }[]
+    return new Map(arr.map(x => [String(x.codigo).replace(/\D/g, ''), x.nota]))
+  } catch {
+    return null
+  }
 }
 
 // Asks the local chat model for terms that actually appear in company names of
