@@ -170,6 +170,46 @@ function closeCnaeSoon() {
   setTimeout(() => { cnaeOpen.value = false }, 150)
 }
 
+// ---- AI suggestions (local Ollama: embeddings rank CNAEs, LLM suggests keywords) ----
+const ai = reactive({
+  open: false,
+  q: '',
+  cnaes: [] as (Cnae & { score: number })[],
+  keywords: [] as string[],
+  loadingCnaes: false,
+  loadingKw: false,
+  error: '',
+})
+const aiCnaesToShow = computed(() => ai.cnaes.filter(c => !filters.cnaes.some(x => x.codigo === c.codigo)))
+function suggestAI() {
+  const q = filters.q.trim()
+  if (!q) {
+    ai.open = true
+    ai.error = 'Digite o nicho no campo de palavras-chave primeiro (ex.: segurança do trabalho).'
+    return
+  }
+  ai.open = true
+  ai.error = ''
+  ai.q = q
+  ai.cnaes = []
+  ai.keywords = []
+  ai.loadingCnaes = true
+  ai.loadingKw = true
+  $fetch<{ cnaes: (Cnae & { score: number })[] }>('/api/suggest', { params: { q } })
+    .then((r) => { ai.cnaes = r.cnaes })
+    .catch((e: unknown) => { ai.error = (e as { data?: { message?: string } })?.data?.message || String(e) })
+    .finally(() => { ai.loadingCnaes = false })
+  // keywords come from the chat model — slower, best-effort
+  $fetch<{ keywords: string[] }>('/api/suggest', { params: { q, kw: '1' } })
+    .then((r) => { ai.keywords = r.keywords.filter(k => !filters.q.toUpperCase().includes(k)) })
+    .catch(() => { /* embeddings alone are still useful */ })
+    .finally(() => { ai.loadingKw = false })
+}
+function addAiKeyword(k: string) {
+  filters.q = filters.q.trim() ? `${filters.q.trim().replace(/,$/, '')}, ${k}` : k
+  ai.keywords = ai.keywords.filter(x => x !== k)
+}
+
 // ---- example preset: segurança e saúde do trabalho ----
 function presetSST() {
   filters.q = 'SEGURANCA DO TRABALHO, SEG DO TRABALHO, SEGURANCA E MEDICINA, MEDICINA DO TRABALHO, MEDICINA OCUPACIONAL, SAUDE OCUPACIONAL, SEGURANCA OCUPACIONAL, HIGIENE OCUPACIONAL, ENGENHARIA DE SEGURANCA, SESMT, PCMSO, PPRA, INSALUBRIDADE, PERICULOSIDADE'
@@ -319,6 +359,44 @@ onMounted(async () => {
             </div>
           </div>
 
+          <!-- AI suggestion panel -->
+          <div v-if="ai.open" class="space-y-3 rounded-md border bg-muted/30 p-3 text-sm">
+            <div class="flex items-center justify-between">
+              <p class="font-medium">
+                <Sparkles class="mr-1 inline size-4" /> Sugestões da IA
+                <span v-if="ai.q" class="font-normal text-muted-foreground">para "{{ ai.q }}"</span>
+              </p>
+              <button type="button" class="rounded-sm p-1 hover:bg-muted" @click="ai.open = false"><X class="size-4" /></button>
+            </div>
+            <p v-if="ai.error" class="text-destructive">{{ ai.error }}</p>
+            <div v-if="ai.loadingCnaes || aiCnaesToShow.length">
+              <p class="mb-1.5 text-xs text-muted-foreground">Atividades (CNAE) com significado parecido — clique para adicionar ao filtro:</p>
+              <p v-if="ai.loadingCnaes" class="flex items-center gap-2 text-muted-foreground"><Loader2 class="size-4 animate-spin" /> comparando com as 1.359 atividades…</p>
+              <div v-else class="flex flex-wrap gap-1.5">
+                <button
+                  v-for="c in aiCnaesToShow" :key="c.codigo" type="button"
+                  class="inline-flex items-baseline gap-1.5 rounded-md border bg-background px-2 py-1 text-xs hover:bg-accent"
+                  @click="addCnae(c)"
+                >
+                  <span class="font-mono text-muted-foreground">{{ c.codigo }}</span>
+                  <span>{{ c.descricao }}</span>
+                  <span class="text-muted-foreground">{{ Math.round(c.score * 100) }}%</span>
+                </button>
+              </div>
+            </div>
+            <div v-if="ai.loadingKw || ai.keywords.length">
+              <p class="mb-1.5 text-xs text-muted-foreground">Palavras-chave que aparecem em nomes de empresas do nicho — clique para adicionar:</p>
+              <p v-if="ai.loadingKw" class="flex items-center gap-2 text-muted-foreground"><Loader2 class="size-4 animate-spin" /> gerando sinônimos com o modelo local…</p>
+              <div v-else class="flex flex-wrap gap-1.5">
+                <button
+                  v-for="k in ai.keywords" :key="k" type="button"
+                  class="rounded-md border bg-background px-2 py-1 text-xs hover:bg-accent"
+                  @click="addAiKeyword(k)"
+                >{{ k }}</button>
+              </div>
+            </div>
+          </div>
+
           <div class="space-y-1.5">
             <Label for="cnae">CNAE <span class="text-muted-foreground">(atividade — busque por código ou descrição)</span></Label>
             <div class="relative">
@@ -409,6 +487,15 @@ onMounted(async () => {
             </Button>
             <Button variant="outline" :disabled="!result?.rows?.length" @click="exportCsv">
               <Download class="mr-1.5 size-4" /> Exportar CSV
+            </Button>
+            <Button
+              variant="outline" :disabled="ai.loadingCnaes || ai.loadingKw"
+              title="Usa a IA local (Ollama) para sugerir CNAEs com significado parecido e sinônimos para o nome"
+              @click="suggestAI"
+            >
+              <Loader2 v-if="ai.loadingCnaes || ai.loadingKw" class="mr-1.5 size-4 animate-spin" />
+              <Sparkles v-else class="mr-1.5 size-4" />
+              Sugerir com IA
             </Button>
             <p v-if="error" class="text-sm text-destructive">{{ error }}</p>
           </div>

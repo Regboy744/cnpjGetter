@@ -35,6 +35,8 @@ Stack: **Nuxt 4 · Tailwind v4 · shadcn-vue · PostgreSQL**.
    - `npm run db:load` — streams the zips into Postgres via COPY (no unzip to disk)
    - `npm run db:index` — builds the denormalized `leads` table (ATIVA companies only)
      and its trigram/btree indexes, then drops the raw tables
+   - `npm run db:embed` — (optional, for "Sugerir com IA") embeds the 1,359 CNAE
+     descriptions with a local Ollama model; requires `ollama pull bge-m3` first
 
 4. Run the app:
 
@@ -60,6 +62,22 @@ Stack: **Nuxt 4 · Tailwind v4 · shadcn-vue · PostgreSQL**.
   column; "Somente com site próprio" filters on it.
 - **Abertas a partir de / até**: filters on `data_inicio_atividade` (company opening date).
 - Only `situacao_cadastral = 02` (ATIVA) companies are kept in the base.
+
+## Sugerir com IA (semantic search, local Ollama)
+
+Keyword/CNAE filters only find exact words. The **"Sugerir com IA"** button adds meaning-based
+suggestions, fully local (no data leaves the machine):
+
+- **CNAE suggestions** — your niche text is embedded with `bge-m3` and compared (cosine
+  similarity) against pre-embedded descriptions of all 1,359 CNAEs, so "segurança do
+  trabalho" surfaces activities like *perícia técnica relacionada à segurança do trabalho*
+  even without shared words. Near-instant.
+- **Keyword suggestions** — the local chat model (`qwen3.5:9b` by default) proposes niche
+  jargon that appears in company names (PPRA, PCMSO, CIPA, EPI…). Takes a few seconds.
+
+Both appear as clickable chips; nothing is added to the filter until you click. Setup:
+install [Ollama](https://ollama.com), `ollama pull bge-m3`, then `npm run db:embed` once.
+Override models with `EMBED_MODEL` / `CHAT_MODEL` env vars.
 
 ## Monthly refresh
 

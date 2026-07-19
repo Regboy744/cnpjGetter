@@ -10,6 +10,7 @@
     "db:download": "node scripts/download.mjs",
     "db:load": "node scripts/load.mjs",
     "db:index": "node scripts/index.mjs",
+    "db:embed": "node scripts/embed-cnaes.mjs",
     "pipeline": "node scripts/download.mjs && node scripts/load.mjs && node scripts/index.mjs"
   },
   "dependencies": {
