@@ -30,7 +30,20 @@ export default defineEventHandler(async (event) => {
       capped: n >= COUNT_CAP,
       at: Date.now(),
     }
-    setCachedSearch(key, hit)
+    hit = setCachedSearch(key, hit)
+    if (hit.capped) {
+      // exact count in the background (can take 10-30s on broad filters);
+      // the UI shows "100.000+" and polls /api/count until this lands
+      const entry = hit
+      entry.counting = true
+      pool.query(`SELECT count(*)::bigint AS n FROM leads ${whereSql}`, params)
+        .then((r) => {
+          entry.total = Number(r.rows[0].n)
+          entry.capped = false
+        })
+        .catch((e) => { console.error('[count] exact count failed:', e) })
+        .finally(() => { entry.counting = false })
+    }
   }
 
   const start = (page - 1) * per
@@ -47,5 +60,5 @@ export default defineEventHandler(async (event) => {
     rows = (await pool.query(deepSql, params)).rows
   }
 
-  return { total: hit.total, capped: hit.capped, page, per, rows }
+  return { total: hit.total, capped: hit.capped, counting: !!hit.counting, page, per, rows }
 })

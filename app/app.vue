@@ -44,7 +44,7 @@ const meta = ref<{ ready: boolean, count: number, fechadas?: number } | null>(nu
 const loading = ref(false)
 const searched = ref(false)
 const error = ref('')
-const result = ref<{ total: number, capped: boolean, page: number, per: number, rows: Lead[] } | null>(null)
+const result = ref<{ total: number, capped: boolean, counting?: boolean, page: number, per: number, rows: Lead[] } | null>(null)
 const page = ref(1)
 const per = 25
 
@@ -76,11 +76,34 @@ async function search(toPage = 1) {
   try {
     result.value = await $fetch('/api/leads', { params: { ...queryParams(), page: toPage, per } })
     searched.value = true
+    if (result.value?.counting) pollCount()
+    else clearInterval(countTimer)
   } catch (e: unknown) {
     error.value = (e as { data?: { message?: string } })?.data?.message || String(e)
   } finally {
     loading.value = false
   }
+}
+
+// While the server counts the exact total in the background (searches over
+// 100k), poll the cache-only /api/count until the real number lands.
+let countTimer: ReturnType<typeof setInterval> | undefined
+function pollCount() {
+  clearInterval(countTimer)
+  countTimer = setInterval(async () => {
+    try {
+      const c = await $fetch<{ known: boolean, total?: number, capped?: boolean, counting?: boolean }>('/api/count', { params: queryParams() })
+      if (!c.known) { clearInterval(countTimer); return }
+      if (result.value) {
+        result.value.total = c.total!
+        result.value.capped = !!c.capped
+        result.value.counting = c.counting
+      }
+      if (!c.counting) clearInterval(countTimer)
+    } catch {
+      clearInterval(countTimer)
+    }
+  }, 2500)
 }
 
 function exportCsv() {
@@ -512,6 +535,9 @@ onMounted(async () => {
         <CardHeader class="flex-row items-center justify-between space-y-0 pb-3">
           <CardTitle class="text-base font-medium">
             {{ result.capped ? '100.000+' : fmtInt(result.total) }} empresas encontradas
+            <span v-if="result.counting" class="ml-2 inline-flex items-center gap-1.5 text-sm font-normal text-muted-foreground">
+              <Loader2 class="size-3.5 animate-spin" /> contando o total exato…
+            </span>
           </CardTitle>
           <div class="flex items-center gap-3">
             <p class="text-sm text-muted-foreground">página {{ page }} de {{ fmtInt(totalPages) }}</p>
