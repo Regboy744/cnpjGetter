@@ -41,6 +41,10 @@ SELECT
   -- mobile: modern 9-digit (9XXXXXXXX) or legacy 8-digit starting 6-9
   (est.telefone1 ~ '^9[0-9]{8}$' OR est.telefone1 ~ '^[6-9][0-9]{7}$')   AS celular,
   nullif(lower(trim(est.correio_eletronico)), '')                        AS email,
+  -- precomputed so the default "somente com e-mail" filter never runs LIKE per row
+  coalesce(nullif(lower(trim(est.correio_eletronico)), '') LIKE '%@%.%', false) AS has_email,
+  false                                                                  AS email_compartilhado,
+  NULL::text                                                             AS dominio,
   emp.porte,
   emp.capital_social,
   nat.descricao                                                          AS natureza,
@@ -51,6 +55,8 @@ LEFT JOIN cnaes      cn  ON cn.codigo = est.cnae_fiscal
 LEFT JOIN municipios mun ON mun.codigo = est.municipio
 LEFT JOIN naturezas  nat ON nat.codigo = emp.natureza_juridica
 WHERE est.situacao_cadastral = '02'
+-- physical order = display order: index walks become sequential I/O
+ORDER BY emp.razao_social, est.cnpj_basico || est.cnpj_ordem || est.cnpj_dv
 `)
 
 // the source files occasionally carry duplicate establishment rows;
@@ -62,6 +68,37 @@ if (dedup.rowCount) log(`removed ${dedup.rowCount} duplicate rows`)
 
 const { rows: [{ n }] } = await db.query(`SELECT count(*)::bigint AS n FROM leads_new`)
 log(`leads: ${Number(n).toLocaleString('en-US')} active companies`)
+
+// Flag intermediary emails (accountants / MEI platforms): the same inbox on
+// many unrelated companies is not the company's own contact. Two rules:
+// exact address on >=5 distinct cnpj_basico, or a private (non-freemail)
+// domain on >=50. The "excluir contabilidade" filter relies on this flag.
+log('flagging shared/intermediary emails...')
+const FREEMAIL = `('gmail.com','googlemail.com','hotmail.com','hotmail.com.br',
+  'outlook.com','outlook.com.br','live.com','msn.com','yahoo.com.br','yahoo.com','ymail.com',
+  'icloud.com','me.com','terra.com.br','uol.com.br','bol.com.br','ig.com.br','globo.com',
+  'globomail.com','oi.com.br','r7.com','aol.com','zipmail.com.br')`
+const sh1 = await db.query(`
+  UPDATE leads_new l SET email_compartilhado = true
+  FROM (SELECT email FROM leads_new WHERE has_email
+        GROUP BY email HAVING count(DISTINCT cnpj_basico) >= 5) s
+  WHERE l.email = s.email AND NOT l.email_compartilhado`)
+const sh2 = await db.query(`
+  UPDATE leads_new l SET email_compartilhado = true
+  FROM (SELECT split_part(email,'@',2) AS d FROM leads_new WHERE has_email
+        AND split_part(email,'@',2) NOT IN ${FREEMAIL}
+        GROUP BY 1 HAVING count(DISTINCT cnpj_basico) >= 50) s
+  WHERE split_part(l.email,'@',2) = s.d AND NOT l.email_compartilhado`)
+log(`shared emails flagged: ${(sh1.rowCount + sh2.rowCount).toLocaleString('en-US')} rows`)
+
+// own corporate domain = the email's domain when it's neither freemail nor an
+// intermediary; doubles as the company's likely website
+const dom = await db.query(`
+  UPDATE leads_new SET dominio = split_part(email,'@',2)
+  WHERE has_email AND NOT email_compartilhado
+    AND split_part(email,'@',2) NOT IN ${FREEMAIL}
+    AND split_part(email,'@',2) LIKE '%.%'`)
+log(`own domains (likely websites): ${dom.rowCount.toLocaleString('en-US')} rows`)
 
 // ---- month-over-month diff (novas / fechadas) ----
 const { rows: [{ prev }] } = await db.query(`SELECT to_regclass('leads') IS NOT NULL AS prev`)
@@ -112,6 +149,7 @@ const INDEXES = [
   `CREATE INDEX IF NOT EXISTS leads_municipio ON leads (municipio)`,
   `CREATE UNIQUE INDEX IF NOT EXISTS leads_cnpj ON leads (cnpj)`,
   `CREATE INDEX IF NOT EXISTS leads_razao ON leads (razao_social, cnpj)`,
+  `CREATE INDEX IF NOT EXISTS leads_razao_email ON leads (razao_social, cnpj) WHERE has_email`,
   `CREATE INDEX IF NOT EXISTS leads_data_inicio ON leads (data_inicio_atividade)`,
   `CREATE INDEX IF NOT EXISTS leads_nova ON leads (nova) WHERE nova`,
   `CREATE INDEX IF NOT EXISTS socios_cnpj ON socios (cnpj_basico)`,
@@ -122,7 +160,6 @@ for (const sql of INDEXES) {
 }
 
 log('analyzing...')
-await db.query(`ANALYZE leads`)
 await db.query(`VACUUM ANALYZE leads`)
 
 log('done — the app is ready to query')

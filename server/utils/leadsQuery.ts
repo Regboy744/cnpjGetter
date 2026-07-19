@@ -14,6 +14,8 @@ export interface LeadFilters {
   de: string         // opened on/after (YYYYMMDD)
   ate: string        // opened on/before (YYYYMMDD)
   nova: boolean      // only companies new in the latest snapshot
+  conf: string[]     // confidence tiers to keep (ALTA/MEDIA/BAIXA)
+  site: boolean      // only companies with their own corporate domain
 }
 
 // accent-strip + uppercase, mirroring f_norm() in the database
@@ -40,10 +42,13 @@ export function parseFilters(query: Record<string, unknown>): LeadFilters {
     de: String(query.de ?? '').replace(/\D/g, '').slice(0, 8),
     ate: String(query.ate ?? '').replace(/\D/g, '').slice(0, 8),
     nova: query.nova === '1',
+    conf: csv(query.conf).map(s => s.toUpperCase()).filter(s => ['ALTA', 'MEDIA', 'BAIXA'].includes(s)),
+    site: query.site === '1',
   }
 }
 
-const ACCOUNTANT_DOMAINS = ['contabil', 'contabilizei', 'escritoriocontabil']
+// 'contab' covers contabil/contabeis/contab*; 'contad' covers contador(es)
+const ACCOUNTANT_DOMAINS = ['contab', 'contad', 'maismei']
 
 export function buildLeadsQuery(f: LeadFilters) {
   const params: unknown[] = []
@@ -58,8 +63,11 @@ export function buildLeadsQuery(f: LeadFilters) {
   if (f.de.length === 8) where.push(`data_inicio_atividade >= ${p(f.de)}`)
   if (f.ate.length === 8) where.push(`data_inicio_atividade <= ${p(f.ate)}`)
   if (f.nova) where.push(`nova`)
-  if (f.email) where.push(`email LIKE '%@%.%'`)
+  if (f.site) where.push(`dominio IS NOT NULL`)
+  if (f.email) where.push(`has_email`)
   if (f.noacc) {
+    // statistical flag: same address on many unrelated companies = accountant/platform inbox
+    where.push(`NOT email_compartilhado`)
     for (const d of ACCOUNTANT_DOMAINS) {
       where.push(`(email IS NULL OR email NOT LIKE ${p('%' + d + '%')})`)
     }
@@ -81,12 +89,16 @@ export function buildLeadsQuery(f: LeadFilters) {
     if (cnaePrim.length) cases.push(`WHEN ${cnaePrim.join(' OR ')} THEN 'BAIXA'`)
     conf = `CASE ${cases.join(' ')} END`
   }
+  // confidence-tier filter only makes sense when something computes a tier
+  if (f.conf.length && f.conf.length < 3 && conf !== 'NULL') {
+    where.push(`(${conf}) = ANY(${p(f.conf)})`)
+  }
 
   const whereSql = where.length ? `WHERE ${where.join('\n  AND ')}` : ''
   const select = `
 SELECT cnpj, razao_social, nome_fantasia, matriz_filial, data_inicio_atividade,
        cnae_fiscal, cnae_descricao, uf, municipio, telefone1, telefone2, celular,
-       email, porte, capital_social, nova, ${conf} AS confianca
+       email, dominio, porte, capital_social, nova, ${conf} AS confianca
 FROM leads
 ${whereSql}`
   // Without matchers the confidence CASE is a constant — drop it so the

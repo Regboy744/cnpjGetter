@@ -49,8 +49,15 @@ Stack: **Nuxt 4 · Tailwind v4 · shadcn-vue · PostgreSQL**.
 - **CNAE**: matches the primary *or* secondary CNAE codes.
 - **Confiança**: name match → **ALTA**, secondary-CNAE match → **MEDIA**,
   primary-CNAE only → **BAIXA** (name is the strongest signal).
-- Accountant/shared emails (`*contabil*`, `contabilizei`) are excluded by default —
-  those are the bookkeeper's inbox, not the company's.
+- **Confiança** can also be filtered (Alta/Média/Baixa checkboxes) — applies only when
+  keywords or CNAEs are set.
+- Accountant/intermediary emails are excluded by default, two ways: keyword blocklist
+  (`contab`, `contad`, `maismei`) plus a statistical flag computed at build time —
+  the same address on ≥5 distinct companies, or the same private domain on ≥50,
+  is an accountant/platform inbox (`email_compartilhado`), not the company's.
+- **Site próprio**: when the email is on a corporate domain (not freemail, not an
+  intermediary), that domain is stored in `dominio` and shown as a clickable Site
+  column; "Somente com site próprio" filters on it.
 - **Abertas a partir de / até**: filters on `data_inicio_atividade` (company opening date).
 - Only `situacao_cadastral = 02` (ATIVA) companies are kept in the base.
 

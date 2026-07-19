@@ -7,7 +7,7 @@ export default defineEventHandler(async (event) => {
   const { rows } = await getPool().query(`${select}\n${orderBy}\nLIMIT 50000`, params)
 
   const cols = ['cnpj', 'razao_social', 'nome_fantasia', 'municipio', 'uf', 'cnae_fiscal',
-    'cnae_descricao', 'telefone1', 'telefone2', 'celular', 'email', 'porte',
+    'cnae_descricao', 'telefone1', 'telefone2', 'celular', 'email', 'dominio', 'porte',
     'data_inicio_atividade', 'nova', 'confianca']
   const esc = (v: unknown) => {
     const s = v === null || v === undefined ? '' : String(v)

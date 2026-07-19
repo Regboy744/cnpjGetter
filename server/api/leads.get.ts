@@ -10,7 +10,9 @@ export default defineEventHandler(async (event) => {
   // One scan+sort per unique filter combination: fetch the ordered cnpj list
   // once (capped at 100k), cache it, and serve every page from the cache with
   // cheap per-cnpj index lookups. Also gives the exact total for free.
-  const key = JSON.stringify(f)
+  // bump the version whenever filter semantics change, so stale cached
+  // cnpj lists (which survive dev HMR) can't serve outdated results
+  const key = 'v2:' + JSON.stringify(f)
   let hit = getCachedSearch(key)
   if (!hit) {
     const idSql = `SELECT cnpj FROM leads ${whereSql}\n${orderBy}\nLIMIT 100001`

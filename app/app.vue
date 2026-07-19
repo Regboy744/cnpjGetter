@@ -16,7 +16,7 @@ interface Lead {
   cnpj: string, razao_social: string | null, nome_fantasia: string | null,
   cnae_fiscal: string, cnae_descricao: string | null, uf: string, municipio: string | null,
   telefone1: string | null, telefone2: string | null, celular: boolean,
-  email: string | null, porte: string | null, confianca: string | null,
+  email: string | null, dominio: string | null, porte: string | null, confianca: string | null,
   data_inicio_atividade: string | null, nova: boolean
 }
 
@@ -34,6 +34,10 @@ const filters = reactive({
   de: '',
   ate: '',
   nova: false,
+  site: false,
+  confAlta: true,
+  confMedia: true,
+  confBaixa: true,
 })
 
 const meta = ref<{ ready: boolean, count: number, fechadas?: number } | null>(null)
@@ -59,6 +63,9 @@ function queryParams(): Record<string, string> {
   if (filters.de) p.de = filters.de
   if (filters.ate) p.ate = filters.ate
   if (filters.nova) p.nova = '1'
+  if (filters.site) p.site = '1'
+  const conf = [filters.confAlta && 'ALTA', filters.confMedia && 'MEDIA', filters.confBaixa && 'BAIXA'].filter(Boolean)
+  if (conf.length && conf.length < 3) p.conf = conf.join(',')
   return p
 }
 
@@ -189,6 +196,7 @@ const ALL_COLUMNS = [
   { key: 'cnae', label: 'CNAE' },
   { key: 'telefone', label: 'Telefone' },
   { key: 'email', label: 'E-mail' },
+  { key: 'site', label: 'Site' },
   { key: 'confianca', label: 'Confiança' },
 ] as const
 const hiddenCols = ref<string[]>([])
@@ -382,6 +390,15 @@ onMounted(async () => {
             <label class="flex cursor-pointer items-center gap-2" title="Empresas que não existiam na versão anterior da base (disponível após a primeira atualização)">
               <Checkbox v-model="filters.nova" /> Somente novas na última atualização
             </label>
+            <label class="flex cursor-pointer items-center gap-2" title="E-mail em domínio corporativo próprio (não Gmail/Hotmail/etc.) — indica que a empresa provavelmente tem site">
+              <Checkbox v-model="filters.site" /> Somente com site próprio
+            </label>
+            <span class="flex items-center gap-3 rounded-md border px-3 py-1.5" title="Só se aplica quando há palavras-chave ou CNAE no filtro">
+              <span class="text-muted-foreground">Confiança:</span>
+              <label class="flex cursor-pointer items-center gap-1.5"><Checkbox v-model="filters.confAlta" /> Alta</label>
+              <label class="flex cursor-pointer items-center gap-1.5"><Checkbox v-model="filters.confMedia" /> Média</label>
+              <label class="flex cursor-pointer items-center gap-1.5"><Checkbox v-model="filters.confBaixa" /> Baixa</label>
+            </span>
           </div>
 
           <div class="flex items-center gap-2 border-t pt-4">
@@ -435,6 +452,7 @@ onMounted(async () => {
                   <TableHead v-if="showCol('cnae')" class="w-[20%]">CNAE</TableHead>
                   <TableHead v-if="showCol('telefone')" class="whitespace-nowrap">Telefone</TableHead>
                   <TableHead v-if="showCol('email')" class="w-[18%]">E-mail</TableHead>
+                  <TableHead v-if="showCol('site')" class="whitespace-nowrap">Site</TableHead>
                   <TableHead v-if="showCol('confianca')" class="pr-6 text-right">Confiança</TableHead>
                 </TableRow>
               </TableHeader>
@@ -461,6 +479,10 @@ onMounted(async () => {
                   </TableCell>
                   <TableCell v-if="showCol('email')" class="py-3 align-top">
                     <a v-if="r.email" :href="`mailto:${r.email}`" class="break-all text-xs underline-offset-2 hover:underline">{{ r.email }}</a>
+                    <span v-else class="text-muted-foreground">—</span>
+                  </TableCell>
+                  <TableCell v-if="showCol('site')" class="whitespace-nowrap py-3 align-top">
+                    <a v-if="r.dominio" :href="`https://${r.dominio}`" target="_blank" rel="noopener" class="text-xs underline-offset-2 hover:underline">{{ r.dominio }}</a>
                     <span v-else class="text-muted-foreground">—</span>
                   </TableCell>
                   <TableCell v-if="showCol('confianca')" class="py-3 pr-6 text-right align-top">
