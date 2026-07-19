@@ -14,7 +14,7 @@ export default defineEventHandler(async (event) => {
   // One scan per unique filter combination, then every page is served from
   // the cache. The ordered id fetch stops at ID_CAP (cheap); the count runs
   // in parallel without ORDER BY (also cheap — no sort, bitmap-friendly).
-  const key = 'v3:' + JSON.stringify(f)
+  const key = 'v4:' + JSON.stringify(f)
   let hit = getCachedSearch(key)
   if (!hit) {
     const idSql = `SELECT cnpj FROM leads ${whereSql}\n${orderBy}\nLIMIT ${ID_CAP}`

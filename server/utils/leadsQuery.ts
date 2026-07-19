@@ -91,9 +91,18 @@ export function buildLeadsQuery(f: LeadFilters) {
       where.push(`(email IS NULL OR email NOT LIKE ${p('%' + d + '%')})`)
     }
   }
-  for (const kw of f.neg) where.push(`nome_norm NOT LIKE ${p('%' + kw + '%')}`)
+  // Each keyword matches when all its significant words appear in the name,
+  // in any order ("SEGURANCA DO TRABALHO" also hits "SEGURANCA E SAUDE DO
+  // TRABALHO"). Portuguese connectives are ignored.
+  const STOP = new Set(['DE', 'DO', 'DA', 'DOS', 'DAS', 'E', 'EM', 'NO', 'NA', 'NOS', 'NAS', 'PARA', 'COM', 'O', 'A', 'OS', 'AS'])
+  const kwGroup = (kw: string) => {
+    const words = kw.split(/\s+/).filter(w => w.length >= 2 && !STOP.has(w))
+    const list = words.length ? words : [kw]
+    return `(${list.map(w => `nome_norm LIKE ${p('%' + w + '%')}`).join(' AND ')})`
+  }
+  for (const kw of f.neg) where.push(`NOT ${kwGroup(kw)}`)
 
-  const nameMatch = f.q.map(kw => `nome_norm LIKE ${p('%' + kw + '%')}`)
+  const nameMatch = f.q.map(kwGroup)
   const cnaePrim = f.cnae.length ? [`cnae_fiscal = ANY(${p(f.cnae)})`] : []
   const cnaeSec = f.cnae.map(c => `cnae_fiscal_secundaria LIKE ${p('%' + c + '%')}`)
   const matchers = [...nameMatch, ...cnaePrim, ...cnaeSec]

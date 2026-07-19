@@ -393,7 +393,7 @@ onMounted(async () => {
             <label class="flex cursor-pointer items-center gap-2" title="E-mail em domínio corporativo próprio (não Gmail/Hotmail/etc.) — indica que a empresa provavelmente tem site">
               <Checkbox v-model="filters.site" /> Somente com site próprio
             </label>
-            <span class="flex items-center gap-3 rounded-md border px-3 py-1.5" title="Só se aplica quando há palavras-chave ou CNAE no filtro">
+            <span class="flex items-center gap-3 rounded-md border px-3 py-1.5" title="Alta = nome combina com as palavras-chave. Média/Baixa só existem quando você adiciona CNAEs ao filtro — sem CNAE, tudo é Alta.">
               <span class="text-muted-foreground">Confiança:</span>
               <label class="flex cursor-pointer items-center gap-1.5"><Checkbox v-model="filters.confAlta" /> Alta</label>
               <label class="flex cursor-pointer items-center gap-1.5"><Checkbox v-model="filters.confMedia" /> Média</label>
