@@ -16,6 +16,7 @@ export interface LeadFilters {
   nova: boolean      // only companies new in the latest snapshot
   conf: string[]     // confidence tiers to keep (ALTA/MEDIA/BAIXA)
   site: boolean      // only companies with their own corporate domain
+  cityNames?: string[] // f.city resolved to exact municipio names (see resolveCity)
 }
 
 // accent-strip + uppercase, mirroring f_norm() in the database
@@ -47,6 +48,17 @@ export function parseFilters(query: Record<string, unknown>): LeadFilters {
   }
 }
 
+// Resolve the free-text city filter to exact municipio names against the tiny
+// municipios dimension (5.5k rows). Call before buildLeadsQuery.
+export async function resolveCity(pool: { query: (sql: string, params: unknown[]) => Promise<{ rows: { descricao: string }[] }> }, f: LeadFilters) {
+  if (!f.city) return
+  const { rows } = await pool.query(
+    `SELECT DISTINCT descricao FROM municipios WHERE f_norm(descricao) LIKE $1 LIMIT 200`,
+    ['%' + f.city + '%'],
+  )
+  f.cityNames = rows.map(r => r.descricao)
+}
+
 // 'contab' covers contabil/contabeis/contab*; 'contad' covers contador(es)
 const ACCOUNTANT_DOMAINS = ['contab', 'contad', 'maismei']
 
@@ -56,7 +68,13 @@ export function buildLeadsQuery(f: LeadFilters) {
   const where: string[] = []
 
   if (f.uf.length) where.push(`uf = ANY(${p(f.uf)})`)
-  if (f.city) where.push(`f_norm(municipio) LIKE ${p('%' + f.city + '%')}`)
+  if (f.cityNames) {
+    // exact names give the planner correct selectivity estimates (equality on
+    // the btree) — substring LIKE here led it into pathological plans
+    where.push(f.cityNames.length ? `municipio = ANY(${p(f.cityNames)})` : `false`)
+  } else if (f.city) {
+    where.push(`f_norm(municipio) LIKE ${p('%' + f.city + '%')}`)
+  }
   if (f.porte.length) where.push(`porte = ANY(${p(f.porte)})`)
   if (f.matriz) where.push(`matriz_filial = '1'`)
   if (f.cel) where.push(`celular`)
@@ -64,10 +82,11 @@ export function buildLeadsQuery(f: LeadFilters) {
   if (f.ate.length === 8) where.push(`data_inicio_atividade <= ${p(f.ate)}`)
   if (f.nova) where.push(`nova`)
   if (f.site) where.push(`dominio IS NOT NULL`)
-  if (f.email) where.push(`has_email`)
+  // dominio IS NOT NULL already implies has_email AND NOT email_compartilhado
+  if (f.email && !f.site) where.push(`has_email`)
   if (f.noacc) {
     // statistical flag: same address on many unrelated companies = accountant/platform inbox
-    where.push(`NOT email_compartilhado`)
+    if (!f.site) where.push(`NOT email_compartilhado`)
     for (const d of ACCOUNTANT_DOMAINS) {
       where.push(`(email IS NULL OR email NOT LIKE ${p('%' + d + '%')})`)
     }

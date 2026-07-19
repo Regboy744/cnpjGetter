@@ -1,42 +1,51 @@
+const ID_CAP = 10000     // ordered cnpjs cached per search: 400 pages of 25
+const COUNT_CAP = 100001 // count is exact up to 100k, then shown as "100.000+"
+
 export default defineEventHandler(async (event) => {
   const query = getQuery(event)
   const f = parseFilters(query as Record<string, unknown>)
   const page = Math.max(1, Number(query.page) || 1)
   const per = Math.min(100, Math.max(1, Number(query.per) || 25))
 
-  const { select, orderBy, whereSql, params } = buildLeadsQuery(f)
   const pool = getPool()
+  await resolveCity(pool, f)
+  const { select, orderBy, whereSql, params } = buildLeadsQuery(f)
 
-  // One scan+sort per unique filter combination: fetch the ordered cnpj list
-  // once (capped at 100k), cache it, and serve every page from the cache with
-  // cheap per-cnpj index lookups. Also gives the exact total for free.
-  // bump the version whenever filter semantics change, so stale cached
-  // cnpj lists (which survive dev HMR) can't serve outdated results
-  const key = 'v2:' + JSON.stringify(f)
+  // One scan per unique filter combination, then every page is served from
+  // the cache. The ordered id fetch stops at ID_CAP (cheap); the count runs
+  // in parallel without ORDER BY (also cheap — no sort, bitmap-friendly).
+  const key = 'v3:' + JSON.stringify(f)
   let hit = getCachedSearch(key)
   if (!hit) {
-    const idSql = `SELECT cnpj FROM leads ${whereSql}\n${orderBy}\nLIMIT 100001`
-    const { rows } = await pool.query(idSql, params)
-    const capped = rows.length > 100000
-    const cnpjs = rows.slice(0, 100000).map(r => r.cnpj as string)
-    setCachedSearch(key, cnpjs, capped)
-    hit = { cnpjs, capped, at: Date.now() }
+    const idSql = `SELECT cnpj FROM leads ${whereSql}\n${orderBy}\nLIMIT ${ID_CAP}`
+    const countSql = `SELECT count(*)::int AS n FROM (SELECT 1 FROM leads ${whereSql} LIMIT ${COUNT_CAP}) t`
+    const [ids, count] = await Promise.all([
+      pool.query(idSql, params),
+      pool.query(countSql, params),
+    ])
+    const n = count.rows[0].n as number
+    hit = {
+      cnpjs: ids.rows.map(r => r.cnpj as string),
+      total: Math.min(n, COUNT_CAP - 1),
+      capped: n >= COUNT_CAP,
+      at: Date.now(),
+    }
+    setCachedSearch(key, hit)
   }
 
-  const slice = hit.cnpjs.slice((page - 1) * per, (page - 1) * per + per)
-  let rows: unknown[] = []
-  if (slice.length) {
+  const start = (page - 1) * per
+  let rows: { cnpj: string }[] = []
+  if (start < hit.cnpjs.length) {
+    const slice = hit.cnpjs.slice(start, start + per)
     const pageSql = `${select}\n${whereSql ? 'AND' : 'WHERE'} cnpj = ANY($${params.length + 1})`
     const data = await pool.query(pageSql, [...params, slice])
     const order = new Map(slice.map((c, i) => [c, i]))
     rows = data.rows.sort((a, b) => (order.get(a.cnpj) ?? 0) - (order.get(b.cnpj) ?? 0))
+  } else if (start < hit.total) {
+    // beyond the cached ids (rare: page > 400) — fall back to a direct scan
+    const deepSql = `${select}\n${orderBy}\nLIMIT ${per} OFFSET ${start}`
+    rows = (await pool.query(deepSql, params)).rows
   }
 
-  return {
-    total: hit.cnpjs.length,
-    capped: hit.capped,
-    page,
-    per,
-    rows,
-  }
+  return { total: hit.total, capped: hit.capped, page, per, rows }
 })

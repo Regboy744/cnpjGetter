@@ -2,9 +2,11 @@
 export default defineEventHandler(async (event) => {
   const query = getQuery(event)
   const f = parseFilters(query as Record<string, unknown>)
+  const pool = getPool()
+  await resolveCity(pool, f)
   const { select, orderBy, params } = buildLeadsQuery(f)
 
-  const { rows } = await getPool().query(`${select}\n${orderBy}\nLIMIT 50000`, params)
+  const { rows } = await pool.query(`${select}\n${orderBy}\nLIMIT 50000`, params)
 
   const cols = ['cnpj', 'razao_social', 'nome_fantasia', 'municipio', 'uf', 'cnae_fiscal',
     'cnae_descricao', 'telefone1', 'telefone2', 'celular', 'email', 'dominio', 'porte',
