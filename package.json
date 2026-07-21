@@ -11,7 +11,7 @@
     "db:load": "node scripts/load.mjs",
     "db:index": "node scripts/index.mjs",
     "db:embed": "node scripts/embed-cnaes.mjs",
-    "db:embed:leads": "node scripts/embed-leads.mjs",
+    "db:embed:leads": "bash scripts/run-python-embed.sh",
     "pipeline": "node scripts/download.mjs && node scripts/load.mjs && node scripts/index.mjs"
   },
   "dependencies": {
