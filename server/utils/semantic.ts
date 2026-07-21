@@ -44,6 +44,11 @@ async function embedMany(texts: string[]): Promise<number[][]> {
   return embeddings
 }
 
+export async function embedQuery(q: string): Promise<number[] | null> {
+  const vecs = await embedMany([q])
+  return vecs ? vecs[0] : null
+}
+
 // The query field is a comma-separated list of terms: each term is embedded on
 // its own and a CNAE scores by its best-matching term. Embedding the whole
 // list as one text averages the meanings away into "generic services".

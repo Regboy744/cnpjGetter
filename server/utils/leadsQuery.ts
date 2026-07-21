@@ -62,7 +62,7 @@ export async function resolveCity(pool: { query: (sql: string, params: unknown[]
 // 'contab' covers contabil/contabeis/contab*; 'contad' covers contador(es)
 const ACCOUNTANT_DOMAINS = ['contab', 'contad', 'maismei']
 
-export function buildLeadsQuery(f: LeadFilters) {
+export function buildLeadsQuery(f: LeadFilters, qVec: number[] | null = null) {
   const params: unknown[] = []
   const p = (v: unknown) => { params.push(v); return `$${params.length}` }
   const where: string[] = []
@@ -102,7 +102,13 @@ export function buildLeadsQuery(f: LeadFilters) {
   }
   for (const kw of f.neg) where.push(`NOT ${kwGroup(kw)}`)
 
-  const nameMatch = f.q.map(kwGroup)
+  // If qVec exists, we do NOT strictly filter by name (we rely on semantic sort instead).
+  // But we still apply negative keywords.
+  let nameMatch: string[] = []
+  if (!qVec) {
+    nameMatch = f.q.map(kwGroup)
+  }
+
   const cnaePrim = f.cnae.length ? [`cnae_fiscal = ANY(${p(f.cnae)})`] : []
   const cnaeSec = f.cnae.map(c => `cnae_fiscal_secundaria LIKE ${p('%' + c + '%')}`)
   const matchers = [...nameMatch, ...cnaePrim, ...cnaeSec]
@@ -123,17 +129,31 @@ export function buildLeadsQuery(f: LeadFilters) {
   }
 
   const whereSql = where.length ? `WHERE ${where.join('\n  AND ')}` : ''
-  const select = `
+
+  // If semantic search is active, return the vector distance and order by it
+  let select = ''
+  let orderBy = ''
+
+  if (qVec) {
+    select = `
+SELECT cnpj, razao_social, nome_fantasia, matriz_filial, data_inicio_atividade,
+       cnae_fiscal, cnae_descricao, uf, municipio, telefone1, telefone2, celular,
+       email, dominio, porte, capital_social, nova, ${conf} AS confianca,
+       (1 - (vec <=> ${p(JSON.stringify(qVec))}::vector)) AS score
+FROM leads
+${whereSql}`
+    orderBy = `ORDER BY vec <=> ${p(JSON.stringify(qVec))}::vector`
+  } else {
+    select = `
 SELECT cnpj, razao_social, nome_fantasia, matriz_filial, data_inicio_atividade,
        cnae_fiscal, cnae_descricao, uf, municipio, telefone1, telefone2, celular,
        email, dominio, porte, capital_social, nova, ${conf} AS confianca
 FROM leads
 ${whereSql}`
-  // Without matchers the confidence CASE is a constant — drop it so the
-  // (razao_social, cnpj) btree can serve the ORDER BY and pagination stops
-  // after offset+limit rows instead of sorting every matching row.
-  const orderBy = matchers.length
-    ? `ORDER BY CASE ${conf} WHEN 'ALTA' THEN 0 WHEN 'MEDIA' THEN 1 WHEN 'BAIXA' THEN 2 ELSE 3 END, razao_social, cnpj`
-    : `ORDER BY razao_social, cnpj`
+    orderBy = matchers.length
+      ? `ORDER BY CASE ${conf} WHEN 'ALTA' THEN 0 WHEN 'MEDIA' THEN 1 WHEN 'BAIXA' THEN 2 ELSE 3 END, razao_social, cnpj`
+      : `ORDER BY razao_social, cnpj`
+  }
+
   return { select, orderBy, whereSql, params }
 }

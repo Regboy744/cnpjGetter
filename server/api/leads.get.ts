@@ -1,15 +1,23 @@
 const ID_CAP = 10000     // ordered cnpjs cached per search: 400 pages of 25
 const COUNT_CAP = 100001 // count is exact up to 100k, then shown as "100.000+"
 
+import { embedQuery } from '../utils/semantic'
+
 export default defineEventHandler(async (event) => {
   const query = getQuery(event)
   const f = parseFilters(query as Record<string, unknown>)
   const page = Math.max(1, Number(query.page) || 1)
   const per = Math.min(100, Math.max(1, Number(query.per) || 25))
 
+  let qVec: number[] | null = null
+  if (f.q.length > 0) {
+    const qStr = f.q.join(', ')
+    qVec = await embedQuery(qStr)
+  }
+
   const pool = getPool()
   await resolveCity(pool, f)
-  const { select, orderBy, whereSql, params } = buildLeadsQuery(f)
+  const { select, orderBy, whereSql, params } = buildLeadsQuery(f, qVec)
 
   // One scan per unique filter combination, then every page is served from
   // the cache. The ordered id fetch stops at ID_CAP (cheap); the count runs
