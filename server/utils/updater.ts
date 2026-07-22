@@ -10,7 +10,7 @@ const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Geck
 
 interface UpdaterState {
   running: boolean
-  phase: 'download' | 'load' | 'index' | null
+  phase: 'download' | 'load' | 'index' | 'embed' | null
   targetMonth: string | null
   startedAt: string | null
   finishedAt: string | null
@@ -92,6 +92,11 @@ export function startUpdate(month: string): boolean {
       await runStep('load.mjs', 'load', { CNPJ_MONTH: month })
       await runStep('index.mjs', 'index')
       clearLeadsCache()
+      try {
+        await runStep('embed-cnaes.mjs', 'embed')
+      } catch (err) {
+        pushLog(`AVISO: embeddings CNAE não atualizados (${(err as Error).message})`)
+      }
       pushLog('--- atualização concluída ---')
     } catch (err) {
       state.error = (err as Error).message

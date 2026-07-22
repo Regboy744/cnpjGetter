@@ -5,7 +5,7 @@ import { connect, log } from './lib/db.mjs'
 
 const OLLAMA = process.env.OLLAMA_URL || 'http://localhost:11434'
 const MODEL = process.env.EMBED_MODEL || 'bge-m3'
-const BATCH = 512 // Adjust based on your 5070 Ti memory (could go up to 1024 or 2048)
+const BATCH = 16384 // Pushing VRAM usage to maximize CUDA throughput
 
 const db = await connect()
 
@@ -55,24 +55,38 @@ while (true) {
     return parts.filter(Boolean).join('. ')
   })
 
-  const res = await fetch(`${OLLAMA}/api/embed`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: MODEL, input: inputs }),
-  })
-
-  if (!res.ok) throw new Error(`Ollama ${res.status}: ${await res.text()}`)
-  const { embeddings } = await res.json()
-
-  // Start a transaction for bulk update
-  await db.query('BEGIN')
-  for (let j = 0; j < batch.length; j++) {
-    await db.query(
-      `UPDATE leads SET vec = $1::vector WHERE cnpj = $2`,
-      [JSON.stringify(embeddings[j]), batch[j].cnpj]
-    )
+  // Split the inputs into chunks to force Ollama to process them in parallel
+  const PARALLEL_REQUESTS = 8
+  const chunkSize = Math.ceil(inputs.length / PARALLEL_REQUESTS)
+  const chunks = []
+  for (let i = 0; i < inputs.length; i += chunkSize) {
+    chunks.push(inputs.slice(i, i + chunkSize))
   }
-  await db.query('COMMIT')
+
+  const requests = chunks.map(chunk => 
+    fetch(`${OLLAMA}/api/embed`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: MODEL, input: chunk }),
+    }).then(async res => {
+      if (!res.ok) throw new Error(`Ollama ${res.status}: ${await res.text()}`)
+      return res.json()
+    })
+  )
+
+  const results = await Promise.all(requests)
+  const embeddings = results.flatMap(r => r.embeddings)
+
+  // Bulk update using PostgreSQL unnest for extreme performance
+  const cnpjs = batch.map(b => b.cnpj)
+  const vecs = embeddings.map(e => JSON.stringify(e))
+
+  await db.query(`
+    UPDATE leads AS l
+    SET vec = v.vec::vector
+    FROM (SELECT unnest($1::text[]) AS cnpj, unnest($2::text[]) AS vec) AS v
+    WHERE l.cnpj = v.cnpj
+  `, [cnpjs, vecs])
 
   processed += batch.length
   log(`  ${processed}/${pendingCount}`)

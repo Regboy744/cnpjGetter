@@ -121,7 +121,7 @@ const upd = ref<UpdInfo | null>(null)
 const updMsg = ref('')
 const updChecking = ref(false)
 let updTimer: ReturnType<typeof setInterval> | undefined
-const PHASE_LABEL: Record<string, string> = { download: 'baixando arquivos', load: 'carregando no banco', index: 'reconstruindo a tabela de leads' }
+const PHASE_LABEL: Record<string, string> = { download: 'baixando arquivos', load: 'carregando no banco', index: 'reconstruindo a tabela de leads', embed: 'atualizando embeddings de IA' }
 
 async function refreshUpd(check = false) {
   upd.value = await $fetch<UpdInfo>('/api/update', { params: check ? { check: '1' } : {} })
