@@ -1,7 +1,11 @@
 <script setup lang="ts">
-import { Columns3, Download, Loader2, RefreshCw, Search, Smartphone, Sparkles, X } from '@lucide/vue'
+import { Columns3, Download, Loader2, RefreshCw, Search, Smartphone, Sparkles, X, ChevronDown, Moon, Sun, SearchX, Database } from '@lucide/vue'
+import { useColorMode } from '@vueuse/core'
 
 useHead({ title: 'CNPJ Leads' })
+
+const colorMode = useColorMode()
+const advancedFiltersOpen = ref(false)
 
 const UFS = ['AC', 'AL', 'AM', 'AP', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MG', 'MS', 'MT', 'PA', 'PB', 'PE', 'PI', 'PR', 'RJ', 'RN', 'RO', 'RR', 'RS', 'SC', 'SE', 'SP', 'TO']
 const PORTES = [
@@ -47,6 +51,27 @@ const error = ref('')
 const result = ref<{ total: number, capped: boolean, counting?: boolean, page: number, per: number, rows: Lead[] } | null>(null)
 const page = ref(1)
 const per = 25
+
+function clearFilters() {
+  filters.q = ''
+  filters.neg = ''
+  filters.cnaes = []
+  filters.uf = 'all'
+  filters.city = ''
+  filters.porte = 'all'
+  filters.email = true
+  filters.noacc = true
+  filters.matriz = false
+  filters.cel = false
+  filters.de = ''
+  filters.ate = ''
+  filters.nova = false
+  filters.site = false
+  filters.confAlta = true
+  filters.confMedia = true
+  filters.confBaixa = true
+  search(1)
+}
 
 function queryParams(): Record<string, string> {
   const p: Record<string, string> = {}
@@ -307,7 +332,10 @@ onMounted(async () => {
     <header class="border-b">
       <div class="flex w-full items-center justify-between px-8 py-4">
         <div>
-          <h1 class="text-xl font-semibold tracking-tight">CNPJ Leads</h1>
+          <h1 class="flex items-center gap-2 text-xl font-semibold tracking-tight">
+            <Database class="size-5 text-primary" />
+            CNPJ Leads
+          </h1>
           <p class="text-sm text-muted-foreground">Dados abertos da Receita Federal — empresas ativas com contato</p>
         </div>
         <div class="flex items-center gap-4">
@@ -324,6 +352,10 @@ onMounted(async () => {
             <Loader2 v-if="upd?.status?.running || updChecking" class="mr-1.5 size-4 animate-spin" />
             <RefreshCw v-else class="mr-1.5 size-4" />
             {{ upd?.status?.running ? 'Atualizando…' : 'Atualizar base' }}
+          </Button>
+          <Button variant="ghost" size="icon" @click="colorMode = colorMode === 'dark' ? 'light' : 'dark'" title="Alternar tema">
+            <Sun v-if="colorMode === 'dark'" class="size-4" />
+            <Moon v-else class="size-4" />
           </Button>
         </div>
       </div>
@@ -387,43 +419,69 @@ onMounted(async () => {
           </div>
 
           <!-- AI suggestion panel -->
-          <div v-if="ai.open" class="space-y-3 rounded-md border bg-muted/30 p-3 text-sm">
-            <div class="flex items-center justify-between">
-              <p class="font-medium">
-                <Sparkles class="mr-1 inline size-4" /> Sugestões da IA
-                <span v-if="ai.q" class="font-normal text-muted-foreground">para "{{ ai.q }}"</span>
-              </p>
-              <button type="button" class="rounded-sm p-1 hover:bg-muted" @click="ai.open = false"><X class="size-4" /></button>
-            </div>
-            <p v-if="ai.error" class="text-destructive">{{ ai.error }}</p>
-            <div v-if="ai.loadingCnaes || aiCnaesToShow.length">
-              <p class="mb-1.5 text-xs text-muted-foreground">Atividades (CNAE) com significado parecido — clique para adicionar ao filtro:</p>
-              <p v-if="ai.loadingCnaes" class="flex items-center gap-2 text-muted-foreground"><Loader2 class="size-4 animate-spin" /> comparando com as 1.359 atividades e avaliando as candidatas (~10s)…</p>
-              <div v-else class="flex flex-wrap gap-1.5">
-                <button
-                  v-for="c in aiCnaesToShow" :key="c.codigo" type="button"
-                  class="inline-flex items-baseline gap-1.5 rounded-md border bg-background px-2 py-1 text-xs hover:bg-accent"
-                  :title="c.termo ? `parecido com: ${c.termo}` : undefined"
-                  @click="addCnae(c)"
-                >
-                  <span class="font-mono text-muted-foreground">{{ c.codigo }}</span>
-                  <span>{{ c.descricao }}</span>
-                  <span class="text-muted-foreground">{{ Math.round(c.score * 100) }}%</span>
-                </button>
+          <Dialog v-model:open="ai.open">
+            <DialogContent class="sm:max-w-[700px] max-h-[85vh] overflow-y-auto">
+              <DialogHeader>
+                <DialogTitle class="flex items-center gap-2 text-xl">
+                  <Sparkles class="size-5 text-primary" />
+                  Sugestões da IA
+                  <span v-if="ai.q" class="font-normal text-muted-foreground text-sm">para "{{ ai.q }}"</span>
+                </DialogTitle>
+                <DialogDescription>
+                  A IA local compara as 1.359 atividades (CNAEs) da base com sua busca e sugere sinônimos.
+                </DialogDescription>
+              </DialogHeader>
+              
+              <div class="space-y-6 py-2">
+                <p v-if="ai.error" class="text-sm font-medium text-destructive">{{ ai.error }}</p>
+                
+                <div v-if="ai.loadingCnaes || aiCnaesToShow.length" class="space-y-3">
+                  <div>
+                    <h4 class="text-sm font-medium text-foreground">Atividades (CNAE) Relacionadas</h4>
+                    <p class="text-xs text-muted-foreground">Clique para adicionar ao seu filtro.</p>
+                  </div>
+                  <p v-if="ai.loadingCnaes" class="flex items-center gap-2 text-sm text-muted-foreground">
+                    <Loader2 class="size-4 animate-spin" /> Avaliando atividades por similaridade semântica (~10s)…
+                  </p>
+                  <div v-else class="flex flex-wrap gap-2">
+                    <TooltipProvider :delay-duration="200" v-for="c in aiCnaesToShow" :key="c.codigo">
+                      <Tooltip>
+                        <TooltipTrigger as-child>
+                          <button
+                            type="button"
+                            class="inline-flex items-baseline gap-1.5 rounded-md border bg-background px-2.5 py-1.5 text-xs hover:border-primary hover:bg-primary/5 transition-colors"
+                            @click="addCnae(c)"
+                          >
+                            <span class="font-mono text-muted-foreground">{{ c.codigo }}</span>
+                            <span class="font-medium">{{ c.descricao }}</span>
+                            <span class="text-primary font-semibold">{{ Math.round(c.score * 100) }}%</span>
+                          </button>
+                        </TooltipTrigger>
+                        <TooltipContent v-if="c.termo">parecido com: {{ c.termo }}</TooltipContent>
+                      </Tooltip>
+                    </TooltipProvider>
+                  </div>
+                </div>
+                
+                <div v-if="ai.loadingKw || ai.keywords.length" class="space-y-3">
+                  <div>
+                    <h4 class="text-sm font-medium text-foreground">Palavras-chave</h4>
+                    <p class="text-xs text-muted-foreground">Sinônimos e termos frequentes no nicho — clique para adicionar.</p>
+                  </div>
+                  <p v-if="ai.loadingKw" class="flex items-center gap-2 text-sm text-muted-foreground">
+                    <Loader2 class="size-4 animate-spin" /> Gerando sinônimos com o LLM local…
+                  </p>
+                  <div v-else class="flex flex-wrap gap-2">
+                    <button
+                      v-for="k in ai.keywords" :key="k" type="button"
+                      class="rounded-md border bg-background px-2.5 py-1.5 text-xs hover:border-primary hover:bg-primary/5 transition-colors"
+                      @click="addAiKeyword(k)"
+                    >{{ k }}</button>
+                  </div>
+                </div>
               </div>
-            </div>
-            <div v-if="ai.loadingKw || ai.keywords.length">
-              <p class="mb-1.5 text-xs text-muted-foreground">Palavras-chave que aparecem em nomes de empresas do nicho — clique para adicionar:</p>
-              <p v-if="ai.loadingKw" class="flex items-center gap-2 text-muted-foreground"><Loader2 class="size-4 animate-spin" /> gerando sinônimos com o modelo local…</p>
-              <div v-else class="flex flex-wrap gap-1.5">
-                <button
-                  v-for="k in ai.keywords" :key="k" type="button"
-                  class="rounded-md border bg-background px-2 py-1 text-xs hover:bg-accent"
-                  @click="addAiKeyword(k)"
-                >{{ k }}</button>
-              </div>
-            </div>
-          </div>
+            </DialogContent>
+          </Dialog>
 
           <div class="space-y-1.5">
             <Label for="cnae">CNAE <span class="text-muted-foreground">(atividade — busque por código ou descrição)</span></Label>
@@ -451,7 +509,7 @@ onMounted(async () => {
             </div>
           </div>
 
-          <div class="grid gap-4 md:grid-cols-3">
+          <div class="grid gap-4 md:grid-cols-2">
             <div class="space-y-1.5">
               <Label>UF</Label>
               <Select v-model="filters.uf">
@@ -466,46 +524,76 @@ onMounted(async () => {
               <Label for="city">Cidade</Label>
               <Input id="city" v-model="filters.city" placeholder="ex.: Campinas" @keydown.enter="search(1)" />
             </div>
-            <div class="space-y-1.5">
-              <Label>Porte</Label>
-              <Select v-model="filters.porte">
-                <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem v-for="p in PORTES" :key="p.value" :value="p.value">{{ p.label }}</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
           </div>
 
-          <div class="grid gap-4 md:grid-cols-3">
-            <div class="space-y-1.5">
-              <Label for="de">Abertas a partir de</Label>
-              <Input id="de" v-model="filters.de" type="date" />
-            </div>
-            <div class="space-y-1.5">
-              <Label for="ate">Abertas até</Label>
-              <Input id="ate" v-model="filters.ate" type="date" />
-            </div>
-          </div>
+          <Collapsible v-model:open="advancedFiltersOpen" class="space-y-4 pt-2">
+            <CollapsibleTrigger as-child>
+              <Button variant="ghost" size="sm" class="flex w-full items-center justify-between p-0 hover:bg-transparent">
+                <span class="text-sm font-medium">Filtros Avançados</span>
+                <ChevronDown class="size-4 transition-transform" :class="{ 'rotate-180': advancedFiltersOpen }" />
+              </Button>
+            </CollapsibleTrigger>
+            <CollapsibleContent class="space-y-4">
+              <div class="grid gap-4 md:grid-cols-3">
+                <div class="space-y-1.5">
+                  <Label>Porte</Label>
+                  <Select v-model="filters.porte">
+                    <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem v-for="p in PORTES" :key="p.value" :value="p.value">{{ p.label }}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div class="space-y-1.5">
+                  <Label for="de">Abertas a partir de</Label>
+                  <Input id="de" v-model="filters.de" type="date" />
+                </div>
+                <div class="space-y-1.5">
+                  <Label for="ate">Abertas até</Label>
+                  <Input id="ate" v-model="filters.ate" type="date" />
+                </div>
+              </div>
 
-          <div class="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
-            <label class="flex cursor-pointer items-center gap-2"><Checkbox v-model="filters.email" /> Somente com e-mail</label>
-            <label class="flex cursor-pointer items-center gap-2"><Checkbox v-model="filters.noacc" /> Excluir e-mails de contabilidade</label>
-            <label class="flex cursor-pointer items-center gap-2"><Checkbox v-model="filters.matriz" /> Somente matriz</label>
-            <label class="flex cursor-pointer items-center gap-2"><Checkbox v-model="filters.cel" /> Somente celular (WhatsApp)</label>
-            <label class="flex cursor-pointer items-center gap-2" title="Empresas que não existiam na versão anterior da base (disponível após a primeira atualização)">
-              <Checkbox v-model="filters.nova" /> Somente novas na última atualização
-            </label>
-            <label class="flex cursor-pointer items-center gap-2" title="E-mail em domínio corporativo próprio (não Gmail/Hotmail/etc.) — indica que a empresa provavelmente tem site">
-              <Checkbox v-model="filters.site" /> Somente com site próprio
-            </label>
-            <span class="flex items-center gap-3 rounded-md border px-3 py-1.5" title="Alta = nome combina com as palavras-chave. Média/Baixa só existem quando você adiciona CNAEs ao filtro — sem CNAE, tudo é Alta.">
-              <span class="text-muted-foreground">Confiança:</span>
-              <label class="flex cursor-pointer items-center gap-1.5"><Checkbox v-model="filters.confAlta" /> Alta</label>
-              <label class="flex cursor-pointer items-center gap-1.5"><Checkbox v-model="filters.confMedia" /> Média</label>
-              <label class="flex cursor-pointer items-center gap-1.5"><Checkbox v-model="filters.confBaixa" /> Baixa</label>
-            </span>
-          </div>
+              <div class="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
+                <label class="flex cursor-pointer items-center gap-2"><Checkbox v-model="filters.email" /> Somente com e-mail</label>
+                <label class="flex cursor-pointer items-center gap-2"><Checkbox v-model="filters.noacc" /> Excluir e-mails de contabilidade</label>
+                <label class="flex cursor-pointer items-center gap-2"><Checkbox v-model="filters.matriz" /> Somente matriz</label>
+                <label class="flex cursor-pointer items-center gap-2"><Checkbox v-model="filters.cel" /> Somente celular (WhatsApp)</label>
+                
+                <TooltipProvider :delay-duration="200">
+                  <Tooltip>
+                    <TooltipTrigger as-child>
+                      <label class="flex cursor-pointer items-center gap-2">
+                        <Checkbox v-model="filters.nova" /> Somente novas
+                      </label>
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom" class="max-w-[300px]">Empresas que não existiam na versão anterior da base (disponível após a primeira atualização)</TooltipContent>
+                  </Tooltip>
+
+                  <Tooltip>
+                    <TooltipTrigger as-child>
+                      <label class="flex cursor-pointer items-center gap-2">
+                        <Checkbox v-model="filters.site" /> Somente com site próprio
+                      </label>
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom" class="max-w-[300px]">E-mail em domínio corporativo próprio (não Gmail/Hotmail/etc.) — indica que a empresa provavelmente tem site</TooltipContent>
+                  </Tooltip>
+
+                  <Tooltip>
+                    <TooltipTrigger as-child>
+                      <span class="flex items-center gap-3 rounded-md border px-3 py-1.5">
+                        <span class="text-muted-foreground">Confiança:</span>
+                        <label class="flex cursor-pointer items-center gap-1.5"><Checkbox v-model="filters.confAlta" /> Alta</label>
+                        <label class="flex cursor-pointer items-center gap-1.5"><Checkbox v-model="filters.confMedia" /> Média</label>
+                        <label class="flex cursor-pointer items-center gap-1.5"><Checkbox v-model="filters.confBaixa" /> Baixa</label>
+                      </span>
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom" class="max-w-[300px]">Alta = nome combina com as palavras-chave. Média/Baixa só existem quando você adiciona CNAEs ao filtro — sem CNAE, tudo é Alta.</TooltipContent>
+                  </Tooltip>
+                </TooltipProvider>
+              </div>
+            </CollapsibleContent>
+          </Collapsible>
 
           <div class="flex items-center gap-2 border-t pt-4">
             <Button :disabled="loading || !meta?.ready" @click="search(1)">
@@ -541,21 +629,22 @@ onMounted(async () => {
           </CardTitle>
           <div class="flex items-center gap-3">
             <p class="text-sm text-muted-foreground">página {{ page }} de {{ fmtInt(totalPages) }}</p>
-            <div class="relative">
-              <Button variant="outline" size="sm" @click="colsOpen = !colsOpen">
-                <Columns3 class="mr-1.5 size-4" /> Colunas
-              </Button>
-              <div v-if="colsOpen" class="fixed inset-0 z-10" @click="colsOpen = false" />
-              <div v-if="colsOpen" class="absolute right-0 z-20 mt-1 w-52 rounded-md border bg-popover p-2 text-popover-foreground shadow-md">
-                <label
+            <DropdownMenu>
+              <DropdownMenuTrigger as-child>
+                <Button variant="outline" size="sm">
+                  <Columns3 class="mr-1.5 size-4" /> Colunas
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" class="w-52">
+                <DropdownMenuCheckboxItem
                   v-for="c in ALL_COLUMNS" :key="c.key"
-                  class="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-accent"
+                  :checked="showCol(c.key)"
+                  @update:checked="toggleCol(c.key)"
                 >
-                  <Checkbox :model-value="showCol(c.key)" @update:model-value="toggleCol(c.key)" />
                   {{ c.label }}
-                </label>
-              </div>
-            </div>
+                </DropdownMenuCheckboxItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </CardHeader>
         <CardContent class="px-0">
@@ -575,42 +664,64 @@ onMounted(async () => {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                <TableRow v-for="r in result.rows" :key="r.cnpj">
-                  <TableCell class="py-3 pl-6 align-top">
-                    <p class="font-medium leading-snug">
-                      {{ r.razao_social || '—' }}
-                      <Badge v-if="r.nova" class="ml-1.5 bg-emerald-600 text-white hover:bg-emerald-600">nova</Badge>
-                    </p>
-                    <p v-if="r.nome_fantasia" class="mt-0.5 text-xs leading-snug text-muted-foreground">{{ r.nome_fantasia }}</p>
-                  </TableCell>
-                  <TableCell v-if="showCol('cnpj')" class="whitespace-nowrap py-3 align-top font-mono text-xs">{{ fmtCnpj(r.cnpj) }}</TableCell>
-                  <TableCell v-if="showCol('cidade')" class="whitespace-nowrap py-3 align-top">{{ r.municipio }} <span class="text-muted-foreground">/ {{ r.uf }}</span></TableCell>
-                  <TableCell v-if="showCol('abertura')" class="whitespace-nowrap py-3 align-top text-xs">{{ fmtData(r.data_inicio_atividade) }}</TableCell>
-                  <TableCell v-if="showCol('cnae')" class="py-3 align-top">
-                    <p class="text-xs leading-snug" :title="r.cnae_fiscal">{{ r.cnae_descricao }}</p>
-                  </TableCell>
-                  <TableCell v-if="showCol('telefone')" class="whitespace-nowrap py-3 align-top text-xs">
-                    <span class="inline-flex items-center gap-1">
-                      {{ r.telefone1 || '—' }}
-                      <Smartphone v-if="r.celular" class="size-3 text-muted-foreground" />
-                    </span>
-                  </TableCell>
-                  <TableCell v-if="showCol('email')" class="py-3 align-top">
-                    <a v-if="r.email" :href="`mailto:${r.email}`" class="break-all text-xs underline-offset-2 hover:underline">{{ r.email }}</a>
-                    <span v-else class="text-muted-foreground">—</span>
-                  </TableCell>
-                  <TableCell v-if="showCol('site')" class="whitespace-nowrap py-3 align-top">
-                    <a v-if="r.dominio" :href="`https://${r.dominio}`" target="_blank" rel="noopener" class="text-xs underline-offset-2 hover:underline">{{ r.dominio }}</a>
-                    <span v-else class="text-muted-foreground">—</span>
-                  </TableCell>
-                  <TableCell v-if="showCol('confianca')" class="py-3 pr-6 text-right align-top">
-                    <Badge v-if="r.confianca" :variant="confVariant(r.confianca)">{{ r.confianca }}</Badge>
-                    <span v-else class="text-xs text-muted-foreground">—</span>
-                  </TableCell>
-                </TableRow>
-                <TableRow v-if="!result.rows.length">
-                  <TableCell :colspan="1 + ALL_COLUMNS.filter(c => showCol(c.key)).length" class="py-10 text-center text-muted-foreground">
-                    Nenhuma empresa encontrada com esses filtros.
+                <template v-if="loading">
+                  <TableRow v-for="i in 5" :key="i">
+                    <TableCell class="py-4 pl-6"><Skeleton class="h-6 w-[80%]" /><Skeleton class="mt-2 h-3 w-[40%]" /></TableCell>
+                    <TableCell v-if="showCol('cnpj')"><Skeleton class="h-4 w-full" /></TableCell>
+                    <TableCell v-if="showCol('cidade')"><Skeleton class="h-4 w-full" /></TableCell>
+                    <TableCell v-if="showCol('abertura')"><Skeleton class="h-4 w-full" /></TableCell>
+                    <TableCell v-if="showCol('cnae')"><Skeleton class="h-8 w-full" /></TableCell>
+                    <TableCell v-if="showCol('telefone')"><Skeleton class="h-4 w-full" /></TableCell>
+                    <TableCell v-if="showCol('email')"><Skeleton class="h-4 w-full" /></TableCell>
+                    <TableCell v-if="showCol('site')"><Skeleton class="h-4 w-full" /></TableCell>
+                    <TableCell v-if="showCol('confianca')" class="pr-6"><Skeleton class="ml-auto h-5 w-16" /></TableCell>
+                  </TableRow>
+                </template>
+                <template v-else-if="result.rows.length">
+                  <TableRow v-for="r in result.rows" :key="r.cnpj" class="hover:bg-muted/50 transition-colors">
+                    <TableCell class="py-3 pl-6 align-top">
+                      <p class="font-medium leading-snug">
+                        {{ r.razao_social || '—' }}
+                        <Badge v-if="r.nova" class="ml-1.5 bg-emerald-600 text-white hover:bg-emerald-600">nova</Badge>
+                      </p>
+                      <p v-if="r.nome_fantasia" class="mt-0.5 text-xs leading-snug text-muted-foreground">{{ r.nome_fantasia }}</p>
+                    </TableCell>
+                    <TableCell v-if="showCol('cnpj')" class="whitespace-nowrap py-3 align-top font-mono text-xs">{{ fmtCnpj(r.cnpj) }}</TableCell>
+                    <TableCell v-if="showCol('cidade')" class="whitespace-nowrap py-3 align-top">{{ r.municipio }} <span class="text-muted-foreground">/ {{ r.uf }}</span></TableCell>
+                    <TableCell v-if="showCol('abertura')" class="whitespace-nowrap py-3 align-top text-xs">{{ fmtData(r.data_inicio_atividade) }}</TableCell>
+                    <TableCell v-if="showCol('cnae')" class="py-3 align-top">
+                      <p class="text-xs leading-snug" :title="r.cnae_fiscal">{{ r.cnae_descricao }}</p>
+                    </TableCell>
+                    <TableCell v-if="showCol('telefone')" class="whitespace-nowrap py-3 align-top text-xs">
+                      <span class="inline-flex items-center gap-1">
+                        {{ r.telefone1 || '—' }}
+                        <Smartphone v-if="r.celular" class="size-3 text-muted-foreground" />
+                      </span>
+                    </TableCell>
+                    <TableCell v-if="showCol('email')" class="py-3 align-top">
+                      <a v-if="r.email" :href="`mailto:${r.email}`" class="break-all text-xs underline-offset-2 hover:underline">{{ r.email }}</a>
+                      <span v-else class="text-muted-foreground">—</span>
+                    </TableCell>
+                    <TableCell v-if="showCol('site')" class="whitespace-nowrap py-3 align-top">
+                      <a v-if="r.dominio" :href="`https://${r.dominio}`" target="_blank" rel="noopener" class="text-xs underline-offset-2 hover:underline">{{ r.dominio }}</a>
+                      <span v-else class="text-muted-foreground">—</span>
+                    </TableCell>
+                    <TableCell v-if="showCol('confianca')" class="py-3 pr-6 text-right align-top">
+                      <Badge v-if="r.confianca" :variant="confVariant(r.confianca)">{{ r.confianca }}</Badge>
+                      <span v-else class="text-xs text-muted-foreground">—</span>
+                    </TableCell>
+                  </TableRow>
+                </template>
+                <TableRow v-else>
+                  <TableCell :colspan="1 + ALL_COLUMNS.filter(c => showCol(c.key)).length" class="py-16 text-center">
+                    <div class="flex flex-col items-center justify-center gap-3">
+                      <SearchX class="size-10 text-muted-foreground/50" />
+                      <div>
+                        <p class="text-base font-medium text-foreground">Nenhuma empresa encontrada</p>
+                        <p class="text-sm text-muted-foreground">Tente ajustar seus filtros ou remover palavras-chave.</p>
+                      </div>
+                      <Button variant="outline" size="sm" class="mt-2" @click="clearFilters">Limpar filtros</Button>
+                    </div>
                   </TableCell>
                 </TableRow>
               </TableBody>
