@@ -3,7 +3,7 @@
 
 const OLLAMA = process.env.OLLAMA_URL || 'http://localhost:11434'
 const EMBED_MODEL = process.env.EMBED_MODEL || 'bge-m3'
-const CHAT_MODEL = process.env.CHAT_MODEL || 'qwen3.5:9b'
+const CHAT_MODEL = process.env.CHAT_MODEL || 'qwen3.6:latest'
 
 interface CnaeVec { codigo: string, descricao: string, vec: number[], norm: number }
 
@@ -28,7 +28,7 @@ async function loadVecs(pool: Pool): Promise<CnaeVec[]> {
   return g.__cnaeVecs
 }
 
-async function embedMany(texts: string[]): Promise<number[][]> {
+export async function embedMany(texts: string[]): Promise<number[][]> {
   const res = await fetch(`${OLLAMA}/api/embed`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -146,15 +146,25 @@ export async function suggestKeywords(q: string): Promise<string[]> {
       stream: false,
       keep_alive: '30m',
       think: false, // qwen3.5 is a thinking model — without this it spends all tokens reasoning and returns empty content
-      format: { type: 'array', items: { type: 'string' }, maxItems: 12 },
-      options: { temperature: 0.4, num_predict: 400 },
+      format: { type: 'array', items: { type: 'string' }, maxItems: 40 },
+      options: { temperature: 0.5, num_predict: 1200 },
       messages: [{
         role: 'user',
-        content: `Você ajuda a montar buscas por razão social de empresas brasileiras. Nicho: "${q}".
-Liste de 8 a 12 termos (1 a 3 palavras) ESPECÍFICOS desse nicho que aparecem em nomes de empresas: sinônimos, siglas usadas no Brasil e serviços típicos.
-Regras: apenas termos que identificam o nicho — nada genérico como CONSULTORIA, SERVICOS, TREINAMENTO, GESTAO; siglas brasileiras corretas; palavras reais do português, sem inventar; MAIÚSCULAS e SEM acentos.
-Exemplo para o nicho "energia solar": ["ENERGIA SOLAR","FOTOVOLTAICA","PAINEIS SOLARES","ENERGIA FOTOVOLTAICA","USINA SOLAR"].
-Responda apenas o array JSON.`,
+        content: `Você é um especialista em inteligência de mercado e banco de dados de CNPJs no Brasil. 
+O usuário quer encontrar empresas que atuam no nicho: "${q}".
+
+Sua tarefa é gerar uma lista exaustiva com 30 TERMOS DE BUSCA (de 1 a 5 palavras cada) para encontrar essas empresas. 
+Pense profundamente no vocabulário técnico e comercial usado EXCLUSIVAMENTE por esse nicho.
+
+A sua lista DEVE cobrir:
+1. Nomes óbvios e diretos que definem o nicho.
+2. Serviços específicos, produtos ou atividades-fim prestadas por essas empresas.
+3. Siglas, Normas, Certificados, Regulações e Documentos comuns do setor (jargões técnicos que definem a área).
+4. Profissionais e especialidades típicas desse mercado.
+
+REGRA CRÍTICA: NÃO gere termos genéricos corporativos (como "CONSULTORIA", "ASSESSORIA", "PLANEJAMENTO", "GESTAO") de forma isolada. Eles DEVEM vir acompanhados do assunto específico do nicho.
+
+Responda APENAS UM ARRAY JSON contendo as 30 strings em MAIÚSCULAS e SEM ACENTOS. Nenhuma palavra a mais.`,
       }],
     }),
   }).catch(() => null)
@@ -167,7 +177,7 @@ Responda apenas o array JSON.`,
   const data = await res.json() as { message: { content: string } }
   try {
     const arr = JSON.parse(data.message.content) as string[]
-    return arr.map(s => norm(String(s))).filter(s => s.length >= 3).slice(0, 12)
+    return arr.map(s => String(s).normalize('NFKD').replace(/\p{M}/gu, '').toUpperCase().trim()).filter(s => s.length >= 3).slice(0, 30)
   } catch {
     return []
   }

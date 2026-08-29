@@ -62,7 +62,7 @@ export async function resolveCity(pool: { query: (sql: string, params: unknown[]
 // 'contab' covers contabil/contabeis/contab*; 'contad' covers contador(es)
 const ACCOUNTANT_DOMAINS = ['contab', 'contad', 'maismei']
 
-export function buildLeadsQuery(f: LeadFilters, qVec: number[] | null = null) {
+export function buildLeadsQuery(f: LeadFilters, qVecs: number[][] = []) {
   const params: unknown[] = []
   const p = (v: unknown) => { params.push(v); return `$${params.length}` }
   const where: string[] = []
@@ -102,47 +102,70 @@ export function buildLeadsQuery(f: LeadFilters, qVec: number[] | null = null) {
   }
   for (const kw of f.neg) where.push(`NOT ${kwGroup(kw)}`)
 
-  // If qVec exists, we do NOT strictly filter by name (we rely on semantic sort instead).
-  // But we still apply negative keywords.
-  let nameMatch: string[] = []
-  if (!qVec) {
-    nameMatch = f.q.map(kwGroup)
-  }
+  // Semantic search only re-ranks; it never replaces the name/CNAE filter —
+  // without this, a query with no cnae filter had an empty WHERE matcher and
+  // matched the entire table (mirrors the plain-keyword filter below).
+  const nameMatch: string[] = f.q.map(kwGroup)
 
   const cnaePrim = f.cnae.length ? [`cnae_fiscal = ANY(${p(f.cnae)})`] : []
   const cnaeSec = f.cnae.map(c => `cnae_fiscal_secundaria LIKE ${p('%' + c + '%')}`)
   const matchers = [...nameMatch, ...cnaePrim, ...cnaeSec]
   if (matchers.length) where.push(`(${matchers.join(' OR ')})`)
 
-  // confidence tier: name hit beats secondary-CNAE beats primary-CNAE-only
-  let conf = `NULL`
-  if (nameMatch.length || cnaePrim.length) {
-    const cases: string[] = []
-    if (nameMatch.length) cases.push(`WHEN ${nameMatch.join(' OR ')} THEN 'ALTA'`)
-    if (cnaeSec.length) cases.push(`WHEN ${cnaeSec.join(' OR ')} THEN 'MEDIA'`)
-    if (cnaePrim.length) cases.push(`WHEN ${cnaePrim.join(' OR ')} THEN 'BAIXA'`)
-    conf = `CASE ${cases.join(' ')} END`
-  }
-  // confidence-tier filter only makes sense when something computes a tier
-  if (f.conf.length && f.conf.length < 3 && conf !== 'NULL') {
-    where.push(`(${conf}) = ANY(${p(f.conf)})`)
+  const whereSql = where.length ? `WHERE ${where.join('\n  AND ')}` : ''
+  const whereParamCount = params.length
+
+  // Vector similarity, computed once — before confidence tiering and the
+  // select/orderBy branch below — so both can reference the same expression
+  // without pushing the query vectors as params twice (a param pushed twice
+  // desyncs $N between the different SQL texts idSql/countSql/pageSql each
+  // combine {select, whereSql, orderBy} into). Must be pushed after
+  // whereParamCount above, or countSql — which only ever uses whereSql —
+  // would get handed params it has no placeholders for.
+  let scoreExpr: string | null = null
+  if (qVecs.length) {
+    const vecPs = qVecs.map(v => p(JSON.stringify(v)))
+    scoreExpr = `GREATEST(${vecPs.map(vp => `1 - (vec <=> ${vp}::vector)`).join(', ')})`
   }
 
-  const whereSql = where.length ? `WHERE ${where.join('\n  AND ')}` : ''
+  // Confidence tier: a direct hit — name text or the company's own PRIMARY
+  // declared CNAE — is ALTA; a secondary/side CNAE is MEDIA. When semantic
+  // search is active, a high similarity score promotes a row to ALTA too,
+  // even without a literal text/code hit (catches synonyms/descriptions the
+  // LIKE-based rule can't see — the point of having the embedding at all).
+  let conf = `NULL`
+  if (nameMatch.length || cnaePrim.length) {
+    const altaConds = [...nameMatch, ...cnaePrim]
+    const cases: string[] = []
+    if (altaConds.length) cases.push(`WHEN ${altaConds.join(' OR ')} THEN 'ALTA'`)
+    // 0.45 picked from real score samples on this dataset — genuinely
+    // relevant secondary-CNAE-only matches with generic names (e.g. a small
+    // safety consultancy with no niche wording in its razão social) land
+    // ~0.44-0.49; clearly unrelated kitchen-sink companies land ~0.33-0.44.
+    // Not exact — bge-m3 on short PT-BR business text is inherently fuzzy —
+    // but it's the right side of the gap seen in sampling, not a guess.
+    if (scoreExpr) cases.push(`WHEN ${scoreExpr} >= 0.45 THEN 'ALTA'`)
+    if (cnaeSec.length) cases.push(`WHEN ${cnaeSec.join(' OR ')} THEN 'MEDIA'`)
+    conf = `CASE ${cases.join(' ')} END`
+  }
+  // Confidence tier is deliberately NOT filtered into whereSql: it doesn't
+  // change row order (it's a property of each row, not a search term), so
+  // leads.get.ts caches one conf-agnostic id list per search and narrows by
+  // tier in memory — toggling confiança must never re-run the scan+sort.
 
   // If semantic search is active, return the vector distance and order by it
   let select = ''
   let orderBy = ''
 
-  if (qVec) {
+  if (scoreExpr) {
     select = `
 SELECT cnpj, razao_social, nome_fantasia, matriz_filial, data_inicio_atividade,
        cnae_fiscal, cnae_descricao, uf, municipio, telefone1, telefone2, celular,
        email, dominio, porte, capital_social, nova, ${conf} AS confianca,
-       (1 - (vec <=> ${p(JSON.stringify(qVec))}::vector)) AS score
+       ${scoreExpr} AS score
 FROM leads
 ${whereSql}`
-    orderBy = `ORDER BY vec <=> ${p(JSON.stringify(qVec))}::vector`
+    orderBy = `ORDER BY ${scoreExpr} DESC`
   } else {
     select = `
 SELECT cnpj, razao_social, nome_fantasia, matriz_filial, data_inicio_atividade,
@@ -155,5 +178,16 @@ ${whereSql}`
       : `ORDER BY razao_social, cnpj`
   }
 
-  return { select, orderBy, whereSql, params }
+  return { select, orderBy, whereSql, params, whereParamCount, confExpr: conf }
+}
+
+// Cache key for the expensive part (ordered id list + all-tier total) —
+// deliberately excludes conf so toggling confiança checkboxes reuses it.
+// Bump this prefix whenever confidence-tier RULES change too, not just the
+// cache shape — cached rows carry a precomputed confianca value, and the
+// leadsCache Map survives Nitro's dev HMR, so a rule change alone won't
+// invalidate rows already sitting in memory under the old rule.
+export function baseCacheKey(f: LeadFilters): string {
+  const { conf: _conf, ...base } = f
+  return 'v6:' + JSON.stringify(base)
 }

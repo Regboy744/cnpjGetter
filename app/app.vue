@@ -9,9 +9,8 @@ const advancedFiltersOpen = ref(false)
 
 const UFS = ['AC', 'AL', 'AM', 'AP', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MG', 'MS', 'MT', 'PA', 'PB', 'PE', 'PI', 'PR', 'RJ', 'RN', 'RO', 'RR', 'RS', 'SC', 'SE', 'SP', 'TO']
 const PORTES = [
-  { value: 'all', label: 'Todos os portes' },
-  { value: '01', label: 'ME — Microempresa' },
-  { value: '03', label: 'EPP — Pequeno porte' },
+  { value: '01', label: 'ME' },
+  { value: '03', label: 'EPP' },
   { value: '05', label: 'Demais' },
 ]
 
@@ -30,7 +29,7 @@ const filters = reactive({
   cnaes: [] as Cnae[],
   uf: 'all',
   city: '',
-  porte: 'all',
+  porte: { '01': true, '03': true, '05': true } as Record<string, boolean>,
   email: true,
   noacc: true,
   matriz: false,
@@ -58,7 +57,7 @@ function clearFilters() {
   filters.cnaes = []
   filters.uf = 'all'
   filters.city = ''
-  filters.porte = 'all'
+  filters.porte = { '01': true, '03': true, '05': true }
   filters.email = true
   filters.noacc = true
   filters.matriz = false
@@ -80,7 +79,8 @@ function queryParams(): Record<string, string> {
   if (filters.cnaes.length) p.cnae = filters.cnaes.map(c => c.codigo).join(',')
   if (filters.uf !== 'all') p.uf = filters.uf
   if (filters.city.trim()) p.city = filters.city
-  if (filters.porte !== 'all') p.porte = filters.porte
+  const porte = PORTES.filter(pt => filters.porte[pt.value]).map(pt => pt.value)
+  if (porte.length && porte.length < PORTES.length) p.porte = porte.join(',')
   p.email = filters.email ? '1' : '0'
   p.noacc = filters.noacc ? '1' : '0'
   if (filters.matriz) p.matriz = '1'
@@ -247,10 +247,8 @@ function suggestAI() {
     .then((r) => { ai.cnaes = r.cnaes })
     .catch((e: unknown) => { ai.error = (e as { data?: { message?: string } })?.data?.message || String(e) })
     .finally(() => { ai.loadingCnaes = false })
-  // keywords come from the chat model — slower, best-effort
   $fetch<{ keywords: string[] }>('/api/suggest', { params: { q, kw: '1' } })
     .then((r) => {
-      // compare accent-free: the field may say "prevenção" while the chip says PREVENCAO
       const qNorm = filters.q.normalize('NFKD').replace(/\p{M}/gu, '').toUpperCase()
       ai.keywords = r.keywords.filter(k => !qNorm.includes(k))
     })
@@ -260,6 +258,35 @@ function suggestAI() {
 function addAiKeyword(k: string) {
   filters.q = filters.q.trim() ? `${filters.q.trim().replace(/,$/, '')}, ${k}` : k
   ai.keywords = ai.keywords.filter(x => x !== k)
+}
+
+const kwAi = reactive({
+  open: false,
+  prompt: '',
+  keywords: [] as string[],
+  loading: false,
+  error: '',
+})
+function suggestKwAi() {
+  const q = kwAi.prompt.trim()
+  if (!q) {
+    kwAi.error = 'Descreva o que você procura primeiro.'
+    return
+  }
+  kwAi.error = ''
+  kwAi.keywords = []
+  kwAi.loading = true
+  $fetch<{ keywords: string[] }>('/api/suggest', { params: { q, kw: '1' } })
+    .then((r) => {
+      const qNorm = filters.q.normalize('NFKD').replace(/\p{M}/gu, '').toUpperCase()
+      kwAi.keywords = r.keywords.filter(k => !qNorm.includes(k))
+    })
+    .catch((e: unknown) => { kwAi.error = (e as { data?: { message?: string } })?.data?.message || String(e) })
+    .finally(() => { kwAi.loading = false })
+}
+function addKwAiKeyword(k: string) {
+  filters.q = filters.q.trim() ? `${filters.q.trim().replace(/,$/, '')}, ${k}` : k
+  kwAi.keywords = kwAi.keywords.filter(x => x !== k)
 }
 
 // ---- example preset: segurança e saúde do trabalho ----
@@ -279,6 +306,20 @@ function presetSST() {
 }
 
 const totalPages = computed(() => result.value ? Math.max(1, Math.ceil(Math.min(result.value.total, 100000) / per)) : 1)
+
+const visiblePages = computed(() => {
+  const current = page.value
+  const total = totalPages.value
+  const start = Math.max(1, current - 5)
+  const end = Math.min(total, start + 9)
+  const adjustedStart = Math.max(1, end - 9)
+  
+  const pages = []
+  for (let i = adjustedStart; i <= end; i++) {
+    pages.push(i)
+  }
+  return pages
+})
 
 // ---- column visibility (persisted in localStorage) ----
 const ALL_COLUMNS = [
@@ -409,7 +450,12 @@ onMounted(async () => {
         <CardContent class="space-y-4">
           <div class="grid gap-4 md:grid-cols-2">
             <div class="space-y-1.5">
-              <Label for="q">Palavras-chave no nome <span class="text-muted-foreground">(separadas por vírgula, qualquer uma)</span></Label>
+              <div class="flex items-center justify-between">
+                <Label for="q">Palavras-chave no nome <span class="text-muted-foreground">(separadas por vírgula, qualquer uma)</span></Label>
+                <button type="button" @click="kwAi.open = true" class="text-xs flex items-center font-medium text-primary hover:underline">
+                  <Sparkles class="size-3 mr-1" /> Gerar palavras-chave com IA
+                </button>
+              </div>
               <Input id="q" v-model="filters.q" placeholder="ex.: SEGURANCA DO TRABALHO, MEDICINA OCUPACIONAL" @keydown.enter="search(1)" />
             </div>
             <div class="space-y-1.5">
@@ -418,7 +464,46 @@ onMounted(async () => {
             </div>
           </div>
 
-          <!-- AI suggestion panel -->
+          <!-- KW AI Suggestion Panel -->
+          <Dialog v-model:open="kwAi.open">
+            <DialogContent class="sm:max-w-[500px]">
+              <DialogHeader>
+                <DialogTitle class="flex items-center gap-2 text-lg">
+                  <Sparkles class="size-5 text-primary" />
+                  Gerador de Palavras-chave
+                </DialogTitle>
+                <DialogDescription>
+                  Descreva que tipo de empresa você procura e a IA sugerirá termos comuns encontrados nos nomes dessas empresas.
+                </DialogDescription>
+              </DialogHeader>
+
+              <div class="flex flex-col gap-3 py-2">
+                <div class="flex items-center gap-2">
+                  <Input v-model="kwAi.prompt" placeholder="Ex: empresas que fabricam móveis de madeira" @keydown.enter="suggestKwAi" />
+                  <Button @click="suggestKwAi" :disabled="kwAi.loading">
+                    <Loader2 v-if="kwAi.loading" class="mr-1.5 size-4 animate-spin" />
+                    <Sparkles v-else class="mr-1.5 size-4" />
+                    Sugerir
+                  </Button>
+                </div>
+
+                <p v-if="kwAi.error" class="text-sm font-medium text-destructive">{{ kwAi.error }}</p>
+
+                <div v-if="kwAi.keywords.length" class="space-y-3 mt-4">
+                  <p class="text-sm font-medium text-foreground">Palavras sugeridas (clique para usar):</p>
+                  <div class="flex flex-wrap gap-2">
+                    <button
+                      v-for="k in kwAi.keywords" :key="k" type="button"
+                      class="rounded-md border bg-background px-2.5 py-1.5 text-xs hover:border-primary hover:bg-primary/5 transition-colors"
+                      @click="addKwAiKeyword(k)"
+                    >{{ k }}</button>
+                  </div>
+                </div>
+              </div>
+            </DialogContent>
+          </Dialog>
+
+          <!-- General AI suggestion panel (CNAEs + Keywords based on current search) -->
           <Dialog v-model:open="ai.open">
             <DialogContent class="sm:max-w-[700px] max-h-[85vh] overflow-y-auto">
               <DialogHeader>
@@ -537,12 +622,11 @@ onMounted(async () => {
               <div class="grid gap-4 md:grid-cols-3">
                 <div class="space-y-1.5">
                   <Label>Porte</Label>
-                  <Select v-model="filters.porte">
-                    <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem v-for="p in PORTES" :key="p.value" :value="p.value">{{ p.label }}</SelectItem>
-                    </SelectContent>
-                  </Select>
+                  <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md border px-3 py-1.5 text-sm">
+                    <label v-for="p in PORTES" :key="p.value" class="flex cursor-pointer items-center gap-1.5">
+                      <Checkbox v-model="filters.porte[p.value]" /> {{ p.label }}
+                    </label>
+                  </div>
                 </div>
                 <div class="space-y-1.5">
                   <Label for="de">Abertas a partir de</Label>
@@ -727,9 +811,25 @@ onMounted(async () => {
               </TableBody>
             </Table>
           </div>
-          <div v-if="totalPages > 1" class="flex items-center justify-end gap-2 border-t px-6 pt-4">
+          <div v-if="totalPages > 1" class="flex items-center justify-center gap-2 border-t px-6 pt-4 overflow-x-auto">
+            <Button variant="outline" size="sm" :disabled="page <= 1 || loading" @click="search(1)">Primeiro</Button>
             <Button variant="outline" size="sm" :disabled="page <= 1 || loading" @click="search(page - 1)">Anterior</Button>
-            <Button variant="outline" size="sm" :disabled="page >= totalPages || loading" @click="search(page + 1)">Próxima</Button>
+            
+            <div class="flex items-center gap-1 mx-2">
+              <Button 
+                v-for="p in visiblePages" :key="p"
+                :variant="p === page ? 'default' : 'outline'" 
+                size="sm"
+                class="w-9 px-0 hidden sm:inline-flex"
+                :disabled="loading"
+                @click="search(p)"
+              >
+                {{ p }}
+              </Button>
+            </div>
+
+            <Button variant="outline" size="sm" :disabled="page >= totalPages || loading" @click="search(page + 1)">Próximo</Button>
+            <Button variant="outline" size="sm" :disabled="page >= totalPages || loading" @click="search(totalPages)">Último</Button>
           </div>
         </CardContent>
       </Card>

@@ -7,9 +7,17 @@ export default defineEventHandler(async (event) => {
   const f = parseFilters(query as Record<string, unknown>)
   const pool = getPool()
   await resolveCity(pool, f)
-  const { select, orderBy, params } = buildLeadsQuery(f)
+  const { select, orderBy, whereSql, params, confExpr } = buildLeadsQuery(f)
 
-  const { rows } = await pool.query(`${select}\n${orderBy}\nLIMIT 50000`, params)
+  // buildLeadsQuery no longer filters by confianca in SQL (leads.get.ts
+  // narrows it in memory instead — see baseCacheKey) — export has no cached
+  // id list to filter, so it re-applies the tier restriction here.
+  const narrowConf = f.conf.length > 0 && f.conf.length < 3 && confExpr !== 'NULL'
+  const exportSql = narrowConf
+    ? `${select}\n${whereSql ? 'AND' : 'WHERE'} (${confExpr}) = ANY($${params.length + 1})\n${orderBy}\nLIMIT 50000`
+    : `${select}\n${orderBy}\nLIMIT 50000`
+  const exportParams = narrowConf ? [...params, f.conf] : params
+  const { rows } = await pool.query(exportSql, exportParams)
 
   const esc = (v: unknown) => {
     const s = v === null || v === undefined ? '' : String(v)
