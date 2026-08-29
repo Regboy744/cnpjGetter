@@ -45,7 +45,7 @@ quality, then exports CSV for outreach. ~28M ATIVA companies, db ≈ 16 GB.
    On a GPU with 16 GB VRAM (e.g. RTX 5070 Ti), pull a bigger judge and set
    `CHAT_MODEL` accordingly (e.g. `qwen3.5:32b` quantized) — better rerank and
    keyword quality, zero code changes.
-8. `pnpm dev` — the user normally runs it on **port 3210** (`PORT=3210`).
+8. `pnpm dev` — serves on **port 3210** (`--port` is baked into the script).
 
 ## Env vars (all optional)
 

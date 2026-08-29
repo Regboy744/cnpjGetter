@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "nuxt dev",
+    "dev": "nuxt dev --port 3210",
     "build": "nuxt build",
     "preview": "nuxt preview",
     "db:schema": "node scripts/schema.mjs",
